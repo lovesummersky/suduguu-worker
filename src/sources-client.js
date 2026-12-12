@@ -5,6 +5,7 @@ export const sourcesClient = String.raw`
   const PREF_KEY = 'slow-source-reader:v1';
   const INPUT_LIMIT = 650000;
   const PIXIV_SOURCE_URL = 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/pixiv.json';
+  const LINPX_SOURCE_URL = 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/linpx.json';
   const TARGETS = [1, 100, 200];
   const $ = (id) => document.getElementById(id);
   const state = { sources: [], removedBuiltin: [], builtin: [], importMode: 'url', fileText: '', search: { query: '', page: 1, sourceId: '', books: [] }, activeBook: null, readerIndex: 0, readerChapter: null, checking: false, checkContext: null, tasks: new Map(), font: 19, night: false };
@@ -177,18 +178,19 @@ export const sourcesClient = String.raw`
     $('export-all').disabled = state.sources.length === 0;
     const list = $('source-list');
     list.replaceChildren();
-    if (!state.sources.length) list.append(emptyState('给书房，添一处入口。', '添加书源 JSON，或恢复内置 Pixiv 书源。'));
+    if (!state.sources.length) list.append(emptyState('给书房，添一处入口。', '添加书源 JSON，或恢复内置开源书源。'));
     state.sources.forEach((source) => {
       const compatible = isSupported(source);
       const card = el('article', 'source-card' + (!source._enabled ? ' is-disabled' : ''));
       const top = el('div', 'source-card-top');
-      const icon = el('div', 'source-icon' + (source.type === 'pixiv' ? ' pixiv' : ''), source.type === 'pixiv' ? 'P' : source.type === 'unsupported' ? '◇' : 'J');
+      const icon = el('div', 'source-icon' + (source.type === 'pixiv' ? ' pixiv' : ''), source.type === 'pixiv' ? 'P' : source.type === 'github-catalog' ? '古' : source.type === 'huaben' ? '话' : source.type === 'unsupported' ? '◇' : 'J');
       icon.setAttribute('aria-hidden', 'true');
       const titleBlock = el('div', 'source-title-block');
       const title = el('div', 'source-card-title');
       title.append(el('h3', '', sourceName(source)));
       if (source._builtin) title.append(el('span', 'badge', '内置'));
-      title.append(el('span', 'badge ' + (compatible ? 'good' : 'warn'), compatible ? (source.type === 'pixiv' ? '小说适配' : '声明式 JSON') : '暂不兼容'));
+      const modeLabel = source.type === 'github-catalog' ? 'GitHub 古典小说' : source.type === 'huaben' ? '公开免费章节' : source.type === 'pixiv' ? '小说适配' : '声明式 JSON';
+      title.append(el('span', 'badge ' + (compatible ? 'good' : 'warn'), compatible ? modeLabel : '暂不兼容'));
       titleBlock.append(title, el('p', 'source-url', source.baseUrl || source.bookSourceUrl || source.url || '未提供地址'));
       const toggle = el('label', 'toggle');
       const switchInput = el('input');
@@ -211,7 +213,22 @@ export const sourcesClient = String.raw`
       const search = button('搜索', '', () => { $('search-source').value = source._key; switchTab('search'); $('search-query').focus(); });
       const check = button('检测', '', () => prepareCheck(source, '', false));
       search.disabled = check.disabled = !source._enabled || !compatible;
-      actions.append(search, check, button('导出', '', () => exportSources([source])), button('删除', 'delete-source', () => removeSource(source)));
+      actions.append(search, check);
+      if (compatible && safeLink(source.exampleBookUrl)) {
+        const example = button('打开示例作品', '', () => {
+          $('search-source').value = source._key;
+          switchTab('search');
+          openBook(source, source.exampleBookUrl);
+        });
+        example.disabled = !source._enabled;
+        actions.append(example);
+      }
+      if (safeLink(source.sourceUrl)) {
+        const origin = el('a', 'text-button', '书源出处' + (source.license ? ' · ' + source.license : ''));
+        origin.href = source.sourceUrl; origin.target = '_blank'; origin.rel = 'noopener noreferrer';
+        actions.append(origin);
+      }
+      actions.append(button('导出', '', () => exportSources([source])), button('删除', 'delete-source', () => removeSource(source)));
       foot.append(capabilities, actions);
       card.append(foot);
       list.append(card);
@@ -272,7 +289,7 @@ export const sourcesClient = String.raw`
       if (restore) toast('已恢复 ' + data.sources.length + ' 条内置书源');
     } catch (error) {
       if (error.name !== 'AbortError') {
-        notice('内置书源暂未加载成功：' + errorText(error) + ' 已保存的书源仍可使用，可以点击“恢复内置 Pixiv 书源”重试。');
+        notice('内置书源暂未加载成功：' + errorText(error) + ' 已保存的书源仍可使用，可以点击“恢复内置书源”重试。');
         renderSources();
       }
     } finally { if (restore) $('restore-builtin').disabled = false; }
@@ -649,6 +666,7 @@ export const sourcesClient = String.raw`
   $('export-all').addEventListener('click', () => exportSources(state.sources));
   $('restore-builtin').addEventListener('click', () => loadBuiltin(true));
   $('pixiv-preset').addEventListener('click', () => { $('import-url').value = PIXIV_SOURCE_URL; $('import-url').focus(); });
+  $('linpx-preset').addEventListener('click', () => { $('import-url').value = LINPX_SOURCE_URL; $('import-url').focus(); });
   $('import-form').addEventListener('submit', importSources);
   $('import-file').addEventListener('change', async () => {
     const file = $('import-file').files[0]; state.fileText = '';

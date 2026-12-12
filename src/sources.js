@@ -1,6 +1,11 @@
+import { getOpenLibrarySources, normalizeOpenLibrarySource, searchOpenLibrary, getOpenLibraryBook, getOpenLibraryChapter } from './open-library.js';
+import { getHuabenSource, normalizeHuabenSource, searchHuaben, getHuabenBook, getHuabenChapter } from './huaben.js';
+import { getLinpxSources, normalizeLinpxSource } from './linpx.js';
+
 // Source definitions are data. Remote Legado JavaScript/Java is never evaluated.
 const PIXIV_ORIGIN = 'https://www.pixiv.net';
 const SOURCE_URL = 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/pixiv.json';
+const LINPX_SOURCE_URL = 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/linpx.json';
 const INPUT_LIMIT = 650_000;
 const RESPONSE_LIMIT = 2_000_000;
 const CHAPTER_TARGETS = [1, 100, 200];
@@ -225,6 +230,9 @@ function pixivSource(name = '🅿️ Pixiv 小说', provenance = SOURCE_URL, res
 
 export function getBuiltinSources() {
   return [
+    ...getOpenLibrarySources(),
+    getHuabenSource(),
+    ...getLinpxSources(),
     pixivSource(),
     pixivSource('🅿️ Pixiv 小说备用', SOURCE_URL, [], PIXIV_ORIGIN),
     { id: 'pixiv-manga', name: '🅿️ Pixiv 漫画', type: 'unsupported', baseUrl: `${PIXIV_ORIGIN}/manga`, sourceUrl: SOURCE_URL, originalFormat: 'Legado', compatibility: { supported: false, mode: 'unsupported', issues: ['这是 Pixiv 漫画源；本应用当前仅适配小说。'], limitations: ['不执行原源的 Legado JavaScript/Java 规则。'] } },
@@ -265,9 +273,25 @@ function normalizeTemplate(value, field, baseUrl, variables) {
 export function normalizeSource(raw, provenance = '') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) problem('INVALID_SOURCE', '每个书源必须是 JSON 对象。');
   checkObject(raw);
+  const linpx = normalizeLinpxSource(raw);
+  if (linpx) return linpx;
+  if (raw.type === 'github-catalog') {
+    const source = normalizeOpenLibrarySource(raw);
+    if (!source) problem('INVALID_SOURCE', '未识别的 GitHub 书源，请使用网站提供的开源书源配置。');
+    return source;
+  }
+  if (raw.type === 'huaben') {
+    const source = normalizeHuabenSource(raw);
+    if (!source) problem('INVALID_SOURCE', '未识别的话本书源，请使用网站提供的公开章节配置。');
+    return source;
+  }
   const rawBase = raw.baseUrl || raw.bookSourceUrl;
   const base = validatePublicUrl(rawBase);
   const name = asText(raw.name || raw.bookSourceName, 120).trim() || base.hostname;
+  if (base.hostname === 'www.ihuaben.com' && /话本/.test(name)) {
+    const source = normalizeHuabenSource(raw);
+    if (source) return source;
+  }
   if (base.hostname === 'www.pixiv.net' || base.hostname === 'pixiv.net') {
     if (Number(raw.bookSourceType) === 2 || /\/manga(?:\/|$)/.test(base.pathname)) {
       return { id: 'pixiv-manga', name, type: 'unsupported', baseUrl: base.href, sourceUrl: provenance || coverLink(raw.sourceUrl) || '', compatibility: { supported: false, mode: 'unsupported', issues: ['这是 Pixiv 漫画源；本应用当前仅适配小说。'], limitations: [] } };
@@ -312,7 +336,10 @@ export async function importSources(payload, options = {}) {
   let provenance = '';
   if (payload.url) {
     if (input !== undefined) problem('INVALID_REQUEST', 'url 与 json 请只提供一项。');
-    provenance = validatePublicUrl(payload.url).href;
+    const importUrl = validatePublicUrl(payload.url);
+    provenance = importUrl.origin === 'https://pixivsource.pages.dev' &&
+      importUrl.pathname.replace(/\/$/, '') === '/Linpx' && !importUrl.search
+      ? LINPX_SOURCE_URL : importUrl.href;
     const result = await safeFetch(provenance, options, { limit: INPUT_LIMIT });
     input = parseJson(result.text);
   } else if (typeof input === 'string') {
@@ -323,7 +350,11 @@ export async function importSources(payload, options = {}) {
   checkObject(input);
   const list = Array.isArray(input) ? input : [input];
   if (!list.length || list.length > 50) problem('INVALID_SOURCE', '一次可导入 1 至 50 个书源。');
-  return { sources: list.map(source => normalizeSource(source, provenance)) };
+  return { sources: list.map(source => {
+    const normalized = normalizeSource(source, provenance);
+    if (typeof source.enabled === 'boolean') normalized.enabled = source.enabled;
+    return normalized;
+  }) };
 }
 
 function sourceFrom(value) {
@@ -332,6 +363,31 @@ function sourceFrom(value) {
   const normalized = normalizeSource(source);
   if (!normalized.compatibility.supported) problem('UNSUPPORTED_SOURCE', normalized.compatibility.issues.join(' '), 422, { compatibility: normalized.compatibility });
   return normalized;
+}
+
+function openLibraryHelpers() {
+  return {
+    fetchText: async (url, options) => {
+      const { text } = await safeFetch(url, options, { origin: 'https://raw.githubusercontent.com' });
+      if (looksLikeAccessPage(text)) problem('ACCESS_RESTRICTED', 'GitHub 返回访问验证页面，无法读取作品。', 502);
+      if (looksLikeErrorPage(text)) problem('INVALID_CONTENT', 'GitHub 返回完整网页或错误页面，未将其作为正文。', 502);
+      return text;
+    },
+    normalizeContent, validateChapterContent, SourceError,
+  };
+}
+
+function huabenHelpers() {
+  return {
+    fetchText: async (url, options) => {
+      const target = validatePublicUrl(url);
+      if (!['https://www.ihuaben.com', 'https://cdncn.ihuaben.com'].includes(target.origin)) problem('UNSAFE_URL', '话本适配器只能访问其固定公开站点。');
+      const { text } = await safeFetch(target.href, options, { origin: target.origin });
+      if (looksLikeAccessPage(text)) problem('ACCESS_RESTRICTED', '话本返回登录或访问验证页面，无法读取作品。', 502);
+      return text;
+    },
+    normalizeContent, validateChapterContent, SourceError,
+  };
 }
 
 function pathValue(data, path) {
@@ -513,6 +569,8 @@ export async function searchBooks(sourceInput, query, page = 1, options = {}) {
   if (!query || query.length > 100) problem('INVALID_QUERY', '搜索关键词需要 1 至 100 个字符。');
   page = Number(page);
   if (!Number.isInteger(page) || page < 1 || page > 100) problem('INVALID_PAGE', '页码必须在 1 至 100 之间。');
+  if (source.type === 'github-catalog') return searchOpenLibrary(source, query, page);
+  if (source.type === 'huaben') return searchHuaben(source, query, page, huabenHelpers(), options);
   if (source.type === 'pixiv') {
     if (/^(?:https:\/\/|\d+$)/i.test(query)) {
       const book = await getPixivBook(query, options);
@@ -541,6 +599,8 @@ export async function searchBooks(sourceInput, query, page = 1, options = {}) {
 
 export async function getBook(sourceInput, bookUrl, options = {}) {
   const source = sourceFrom(sourceInput);
+  if (source.type === 'github-catalog') return getOpenLibraryBook(source, bookUrl, openLibraryHelpers(), options);
+  if (source.type === 'huaben') return getHuabenBook(source, bookUrl, huabenHelpers(), options);
   if (source.type === 'pixiv') return { book: await getPixivBook(bookUrl, options) };
   bookUrl = sourceLink(bookUrl, source);
   const data = await remoteJson(renderTemplate(source.book.url, { bookUrl }, source), options, { origin: new URL(source.baseUrl).origin });
@@ -558,6 +618,8 @@ export async function getBook(sourceInput, bookUrl, options = {}) {
 
 export async function getChapter(sourceInput, chapterUrl, options = {}) {
   const source = sourceFrom(sourceInput);
+  if (source.type === 'github-catalog') return getOpenLibraryChapter(source, chapterUrl, openLibraryHelpers(), options);
+  if (source.type === 'huaben') return getHuabenChapter(source, chapterUrl, huabenHelpers(), options);
   if (source.type === 'pixiv') {
     const reference = parsePixivReference(chapterUrl);
     if (reference.type !== 'novel') problem('INVALID_CHAPTER_URL', '章节需要单篇小说地址，不能使用系列地址。');

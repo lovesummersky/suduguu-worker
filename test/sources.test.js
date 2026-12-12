@@ -69,7 +69,7 @@ test('builtins match all three imported source names and clearly mark unsupporte
     { bookSourceName: '🅿️ Pixiv 小说备用', bookSourceUrl: 'https://www.pixiv.net', bookSourceType: 0 },
     { bookSourceName: '🅿️ Pixiv 漫画', bookSourceUrl: 'https://www.pixiv.net/manga', bookSourceType: 2 },
   ];
-  const builtin = getBuiltinSources();
+  const builtin = getBuiltinSources().filter(source => source.type === 'pixiv' || source.id === 'pixiv-manga');
   assert.equal(builtin.length, 3);
   assert.deepEqual(builtin.map(source => source.name), original.map(source => source.bookSourceName));
   const imported = await importSources({ json: original });
@@ -281,7 +281,7 @@ test('API returns consistent errors without stacks and honors method/content-typ
   const notOurs = await handleSourceApi(new Request('https://reader.org/'));
   assert.equal(notOurs, null);
   const builtin = await handleSourceApi(new Request('https://reader.org/api/sources/builtin'));
-  assert.equal((await builtin.json()).sources.length, 3);
+  assert.equal((await builtin.json()).sources.length, 9);
   assert.equal(builtin.headers.get('cache-control'), 'no-store');
   const wrongMethod = await handleSourceApi(new Request('https://reader.org/api/sources/import'));
   assert.equal(wrongMethod.status, 405);
@@ -291,4 +291,30 @@ test('API returns consistent errors without stacks and honors method/content-typ
   const failure = await invalid.json();
   assert.equal(failure.error.code, 'INVALID_JSON');
   assert.equal(failure.error.stack, undefined);
+});
+
+test('new native sources preserve exported disabled state on import', async () => {
+  const registered = getBuiltinSources().filter(source => ['github-catalog', 'huaben'].includes(source.type));
+  const { sources } = await importSources({ json: registered.map(source => ({ ...source, enabled: false })) });
+  assert.equal(sources.length, 4);
+  assert.ok(sources.every(source => source.enabled === false));
+});
+
+test('Linpx documentation links import both separate linpx.json entries without running scripts', async () => {
+  const requests = [];
+  const options = { resolveHost: publicDns, fetch: async url => {
+    requests.push(url);
+    return json([
+      { bookSourceName: '🦊 Linpx', bookSourceUrl: 'https://furrynovel.ink', searchUrl: '@js:throw new Error("never run")' },
+      { bookSourceName: '🐯 兽人小说站', bookSourceUrl: 'https://furrynovel.com', jsLib: 'throw new Error("never run")' },
+    ]);
+  } };
+  const { sources } = await importSources({ url: 'https://pixivsource.pages.dev/Linpx' }, options);
+  assert.deepEqual(requests, ['https://raw.githubusercontent.com/DowneyRem/PixivSource/main/linpx.json']);
+  assert.deepEqual(sources.map(source => source.id), ['linpx-novel', 'furrynovel-novel']);
+  assert.ok(sources.every(source => source.compatibility.supported === false));
+  assert.ok(sources.every(source => !source.jsLib && !source.searchUrl));
+  for (const source of sources) {
+    await assert.rejects(() => getBook(source, 'https://linpx.ink/pn/26200191'), error => error.code === 'UNSUPPORTED_SOURCE');
+  }
 });

@@ -27,13 +27,35 @@ const checks = [
     }));
     const response = await fetch(`${origin}/api/sources/builtin`);
     const { sources } = await response.json();
-    check(sources.length === 3 && sources.filter(source => source.compatibility.supported).length === 2, 'Expected two novel sources and one unsupported manga source');
+    check(sources.length === 9 && sources.filter(source => source.compatibility.supported).length === 6, 'Expected four open sources, two Pixiv adapters, two Linpx configurations and one manga configuration');
     return { sources: sources.length };
+  }],
+  ['GitHub library chapter targets', async () => {
+    const response = await fetch(`${origin}/api/sources/builtin`);
+    const { sources } = await response.json();
+    const source = sources.find(item => item.id === 'github-classics-myth');
+    const report = await post('check', { source: source.id, bookUrl: source.exampleBookUrl });
+    check(report.passed === true && report.results.length === 3, 'Expected actual chapters 1,100,200 to pass');
+    return { title: report.book.title, results: report.results.map(item => ({ chapter: item.chapterNumber, status: item.status, wordCount: item.validation?.wordCount })) };
+  }],
+  ['public FREE chapter targets', async () => {
+    const response = await fetch(`${origin}/api/sources/builtin`);
+    const { sources } = await response.json();
+    const source = sources.find(item => item.id === 'huaben-public');
+    const report = await post('check', { source: source.id, bookUrl: source.exampleBookUrl });
+    check(report.passed === true && report.results.length === 3, 'Expected actual public FREE chapters 1,100,200 to pass: ' + JSON.stringify(report.results?.map(item => ({ chapter: item.chapterNumber, status: item.status, error: item.error, wordCount: item.validation?.wordCount }))));
+    return { title: report.book.title, results: report.results.map(item => ({ chapter: item.chapterNumber, status: item.status, wordCount: item.validation?.wordCount })) };
   }],
   ['upstream import', async () => {
     const { sources } = await post('import', { url: 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/pixiv.json' });
     check(sources?.length === 3, 'Expected three imported upstream entries');
     return { names: sources.map(source => source.name) };
+  }],
+  ['Linpx documentation import', async () => {
+    const { sources } = await post('import', { url: 'https://pixivsource.pages.dev/Linpx' });
+    check(sources?.length === 2, 'Expected both linpx.json entries');
+    check(sources.every(source => source.compatibility.supported === false), 'Unverified Legado scripts must remain unsupported');
+    return { names: sources.map(source => source.name), supported: false };
   }],
   ['real chapter', async () => {
     const { chapter } = await post('chapter', {

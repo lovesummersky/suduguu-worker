@@ -43,8 +43,10 @@ test('source API is JSON and unknown APIs never fall back to successful HTML', a
   assert.equal(builtin.status, 200);
   assert.equal(builtin.headers.get('cache-control'), 'no-store');
   const { sources } = await builtin.json();
-  assert.equal(sources.length, 3);
-  assert.equal(sources.filter(source => source.compatibility.supported).length, 2);
+  assert.equal(sources.length, 9);
+  assert.equal(sources.filter(source => source.compatibility.supported).length, 6);
+  assert.equal(sources.filter(source => source.type === 'github-catalog').length, 3);
+  assert.equal(sources.filter(source => source.type === 'huaben').length, 1);
   for (const path of ['/api/sources/missing', '/api/missing']) {
     const response = await worker.fetch(request(path));
     assert.equal(response.status, 404);
