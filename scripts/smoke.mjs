@@ -1,10 +1,11 @@
 // Read-only deployment checks. Fixtures are public upstream works and may change.
 const base = process.argv[2] || process.env.WORKER_URL;
 if (!base || !/^https?:\/\//.test(base)) {
-  console.error('Usage: node scripts/smoke.mjs https://your-worker.workers.dev');
+  console.error('Usage: node scripts/smoke.mjs https://your-worker.workers.dev [--pixiv]');
   process.exit(2);
 }
 const origin = new URL(base).origin;
+const includePixiv = process.argv.includes('--pixiv');
 const post = async (action, payload) => {
   const response = await fetch(`${origin}/api/sources/${action}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
@@ -18,7 +19,7 @@ const check = (condition, message) => { if (!condition) throw new Error(message)
 const checks = [
   ['routes', async () => {
     await Promise.all([
-      ['/', 'text/html'], ['/sources', 'text/html'],
+      ['/', 'text/html'], ['/sources', 'text/html'], ['/demo', 'text/html'],
       ['/sources.css', 'text/css'], ['/sources-client.js', 'text/javascript'],
     ].map(async ([path, type]) => {
       const response = await fetch(origin + path, { signal: AbortSignal.timeout(15_000) });
@@ -27,8 +28,26 @@ const checks = [
     }));
     const response = await fetch(`${origin}/api/sources/builtin`);
     const { sources } = await response.json();
-    check(sources.length === 9 && sources.filter(source => source.compatibility.supported).length === 6, 'Expected four open sources, two Pixiv adapters, two Linpx configurations and one manga configuration');
+    check(sources.length === 10 && sources.filter(source => source.compatibility.supported).length === 7, 'Expected ten configurations including the modern xianxia adapter');
+    check(new Set(sources.map(source => source.id)).size === sources.length, 'Source IDs must be unique');
+    check(sources[0].id === 'jiuxiao-public', 'Modern fantasy source must be the default reading entry');
     return { sources: sources.length };
+  }],
+  ['modern fantasy and xianxia', async () => {
+    const response = await fetch(`${origin}/api/sources/builtin`);
+    const { sources } = await response.json();
+    const source = sources.find(item => item.id === 'jiuxiao-public');
+    check(source?.compatibility.supported && source.exampleBookUrl, 'Missing modern xianxia source');
+    const searches = [];
+    for (const query of ['玄幻', '修仙']) {
+      const result = await post('search', { source: source.id, query, page: 1 });
+      check(result.books?.length > 0, `${query}: no real category results`);
+      check(result.books.every(book => new URL(book.bookUrl).origin === source.baseUrl), 'Search results must stay on the registered source');
+      searches.push({ query, titles: result.books.slice(0, 3).map(book => book.title) });
+    }
+    const report = await post('check', { source: source.id, bookUrl: source.exampleBookUrl });
+    check(report.passed === true && report.results.length === 3, 'Expected actual xianxia chapters 1,100,200 to pass: ' + JSON.stringify(report.results?.map(item => ({ chapter: item.chapterNumber, status: item.status, error: item.error, wordCount: item.validation?.wordCount }))));
+    return { searches, title: report.book.title, totalChapters: report.book.totalChapters, results: report.results.map(item => ({ chapter: item.chapterNumber, status: item.status, wordCount: item.validation?.wordCount })) };
   }],
   ['GitHub library chapter targets', async () => {
     const response = await fetch(`${origin}/api/sources/builtin`);
@@ -57,14 +76,24 @@ const checks = [
     check(sources.every(source => source.compatibility.supported === false), 'Unverified Legado scripts must remain unsupported');
     return { names: sources.map(source => source.name), supported: false };
   }],
-  ['real chapter', async () => {
+  ['short catalogue remains uncovered', async () => {
+    const response = await fetch(`${origin}/api/sources/builtin`);
+    const { sources } = await response.json();
+    const source = sources.find(item => item.id === 'github-classics-history');
+    const report = await post('check', { source: source.id, bookUrl: source.exampleBookUrl });
+    check(report.book.totalChapters === 120 && report.passed === false, 'Short book must not pass all three targets');
+    check(report.results.find(item => item.chapterNumber === 200)?.status === 'uncovered', 'Missing chapter 200 must remain uncovered');
+    return { title: report.book.title, totalChapters: report.book.totalChapters, results: report.results.map(item => ({ chapter: item.chapterNumber, status: item.status })) };
+  }],
+  ...(includePixiv ? [
+  ['Pixiv real chapter', async () => {
     const { chapter } = await post('chapter', {
       source: 'pixiv-novel', chapterUrl: process.env.SMOKE_CHAPTER_URL || 'https://www.pixiv.net/novel/show.php?id=29463994',
     });
     check(chapter?.content?.length > 0 && typeof chapter.validation?.passed === 'boolean', 'Missing actual text or validation');
     return { title: chapter.title, wordCount: chapter.wordCount, passed: chapter.validation.passed };
   }],
-  ['missing-chapter report', async () => {
+  ['Pixiv missing-chapter report', async () => {
     const report = await post('check', {
       source: 'pixiv-novel', bookUrl: 'https://www.pixiv.net/novel/series/16783493',
     });
@@ -73,6 +102,7 @@ const checks = [
     check(report.results.filter(result => [100, 200].includes(result.chapterNumber)).every(result => result.status === 'uncovered'), 'Missing chapters must stay uncovered');
     return { totalChapters: report.book.totalChapters, passed: report.passed, results: report.results.map(result => ({ chapter: result.chapterNumber, status: result.status })) };
   }],
+  ] : []),
 ];
 const results = await Promise.allSettled(checks.map(async ([name, run]) => {
   const result = await run();

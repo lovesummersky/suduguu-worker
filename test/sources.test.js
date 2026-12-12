@@ -281,7 +281,7 @@ test('API returns consistent errors without stacks and honors method/content-typ
   const notOurs = await handleSourceApi(new Request('https://reader.org/'));
   assert.equal(notOurs, null);
   const builtin = await handleSourceApi(new Request('https://reader.org/api/sources/builtin'));
-  assert.equal((await builtin.json()).sources.length, 9);
+  assert.equal((await builtin.json()).sources.length, 10);
   assert.equal(builtin.headers.get('cache-control'), 'no-store');
   const wrongMethod = await handleSourceApi(new Request('https://reader.org/api/sources/import'));
   assert.equal(wrongMethod.status, 405);
@@ -294,9 +294,9 @@ test('API returns consistent errors without stacks and honors method/content-typ
 });
 
 test('new native sources preserve exported disabled state on import', async () => {
-  const registered = getBuiltinSources().filter(source => ['github-catalog', 'huaben'].includes(source.type));
+  const registered = getBuiltinSources().filter(source => ['github-catalog', 'huaben', 'jiuxiao'].includes(source.type));
   const { sources } = await importSources({ json: registered.map(source => ({ ...source, enabled: false })) });
-  assert.equal(sources.length, 4);
+  assert.equal(sources.length, registered.length);
   assert.ok(sources.every(source => source.enabled === false));
 });
 

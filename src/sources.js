@@ -1,5 +1,6 @@
 import { getOpenLibrarySources, normalizeOpenLibrarySource, searchOpenLibrary, getOpenLibraryBook, getOpenLibraryChapter } from './open-library.js';
 import { getHuabenSource, normalizeHuabenSource, searchHuaben, getHuabenBook, getHuabenChapter } from './huaben.js';
+import { getJiuxiaoSource, normalizeJiuxiaoSource, searchJiuxiao, getJiuxiaoBook, getJiuxiaoChapter } from './jiuxiao.js';
 import { getLinpxSources, normalizeLinpxSource } from './linpx.js';
 
 // Source definitions are data. Remote Legado JavaScript/Java is never evaluated.
@@ -230,6 +231,7 @@ function pixivSource(name = '🅿️ Pixiv 小说', provenance = SOURCE_URL, res
 
 export function getBuiltinSources() {
   return [
+    getJiuxiaoSource(),
     ...getOpenLibrarySources(),
     getHuabenSource(),
     ...getLinpxSources(),
@@ -285,11 +287,20 @@ export function normalizeSource(raw, provenance = '') {
     if (!source) problem('INVALID_SOURCE', '未识别的话本书源，请使用网站提供的公开章节配置。');
     return source;
   }
+  if (raw.type === 'jiuxiao') {
+    const source = normalizeJiuxiaoSource(raw);
+    if (!source) problem('INVALID_SOURCE', '未识别的九霄书源，请使用网站提供的公开章节配置。');
+    return source;
+  }
   const rawBase = raw.baseUrl || raw.bookSourceUrl;
   const base = validatePublicUrl(rawBase);
   const name = asText(raw.name || raw.bookSourceName, 120).trim() || base.hostname;
   if (base.hostname === 'www.ihuaben.com' && /话本/.test(name)) {
     const source = normalizeHuabenSource(raw);
+    if (source) return source;
+  }
+  if (base.hostname === 'jiuxiaozw.com' && /九霄/.test(name)) {
+    const source = normalizeJiuxiaoSource(raw);
     if (source) return source;
   }
   if (base.hostname === 'www.pixiv.net' || base.hostname === 'pixiv.net') {
@@ -384,6 +395,18 @@ function huabenHelpers() {
       if (!['https://www.ihuaben.com', 'https://cdncn.ihuaben.com'].includes(target.origin)) problem('UNSAFE_URL', '话本适配器只能访问其固定公开站点。');
       const { text } = await safeFetch(target.href, options, { origin: target.origin });
       if (looksLikeAccessPage(text)) problem('ACCESS_RESTRICTED', '话本返回登录或访问验证页面，无法读取作品。', 502);
+      return text;
+    },
+    normalizeContent, validateChapterContent, SourceError,
+  };
+}
+
+function jiuxiaoHelpers() {
+  return {
+    fetchText: async (url, options) => {
+      const { text } = await safeFetch(url, options, { origin: 'https://jiuxiaozw.com' });
+      if (looksLikeAccessPage(text)) problem('ACCESS_RESTRICTED', '九霄返回登录或访问验证页面，无法读取作品。', 502);
+      if (looksLikeErrorPage(text)) problem('INVALID_CONTENT', '九霄返回完整网页或服务错误页面，未将其作为作品内容。', 502);
       return text;
     },
     normalizeContent, validateChapterContent, SourceError,
@@ -571,6 +594,7 @@ export async function searchBooks(sourceInput, query, page = 1, options = {}) {
   if (!Number.isInteger(page) || page < 1 || page > 100) problem('INVALID_PAGE', '页码必须在 1 至 100 之间。');
   if (source.type === 'github-catalog') return searchOpenLibrary(source, query, page);
   if (source.type === 'huaben') return searchHuaben(source, query, page, huabenHelpers(), options);
+  if (source.type === 'jiuxiao') return searchJiuxiao(source, query, page, jiuxiaoHelpers(), options);
   if (source.type === 'pixiv') {
     if (/^(?:https:\/\/|\d+$)/i.test(query)) {
       const book = await getPixivBook(query, options);
@@ -601,6 +625,7 @@ export async function getBook(sourceInput, bookUrl, options = {}) {
   const source = sourceFrom(sourceInput);
   if (source.type === 'github-catalog') return getOpenLibraryBook(source, bookUrl, openLibraryHelpers(), options);
   if (source.type === 'huaben') return getHuabenBook(source, bookUrl, huabenHelpers(), options);
+  if (source.type === 'jiuxiao') return getJiuxiaoBook(source, bookUrl, jiuxiaoHelpers(), options);
   if (source.type === 'pixiv') return { book: await getPixivBook(bookUrl, options) };
   bookUrl = sourceLink(bookUrl, source);
   const data = await remoteJson(renderTemplate(source.book.url, { bookUrl }, source), options, { origin: new URL(source.baseUrl).origin });
@@ -620,6 +645,7 @@ export async function getChapter(sourceInput, chapterUrl, options = {}) {
   const source = sourceFrom(sourceInput);
   if (source.type === 'github-catalog') return getOpenLibraryChapter(source, chapterUrl, openLibraryHelpers(), options);
   if (source.type === 'huaben') return getHuabenChapter(source, chapterUrl, huabenHelpers(), options);
+  if (source.type === 'jiuxiao') return getJiuxiaoChapter(source, chapterUrl, jiuxiaoHelpers(), options);
   if (source.type === 'pixiv') {
     const reference = parsePixivReference(chapterUrl);
     if (reference.type !== 'novel') problem('INVALID_CHAPTER_URL', '章节需要单篇小说地址，不能使用系列地址。');

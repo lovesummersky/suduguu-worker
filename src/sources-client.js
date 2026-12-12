@@ -6,9 +6,13 @@ export const sourcesClient = String.raw`
   const INPUT_LIMIT = 650000;
   const PIXIV_SOURCE_URL = 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/pixiv.json';
   const LINPX_SOURCE_URL = 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/linpx.json';
+  const DISCOVERY_SOURCE_ID = 'jiuxiao-public';
+  const DISCOVERY_GENRES = ['玄幻', '修仙', '仙侠'];
   const TARGETS = [1, 100, 200];
   const $ = (id) => document.getElementById(id);
   const state = { sources: [], removedBuiltin: [], builtin: [], importMode: 'url', fileText: '', search: { query: '', page: 1, sourceId: '', books: [] }, activeBook: null, readerIndex: 0, readerChapter: null, checking: false, checkContext: null, tasks: new Map(), font: 19, night: false };
+  const requestedGenre = new URLSearchParams(location.search).get('genre');
+  let initialDiscovery = DISCOVERY_GENRES.includes(requestedGenre) ? requestedGenre : location.pathname === '/' ? '修仙' : '';
   let toastTimer;
   const template = {
     schemaVersion: 1, name: '我的 JSON 书源', type: 'json', baseUrl: 'https://books.your-domain.com',
@@ -161,6 +165,63 @@ export const sourcesClient = String.raw`
     });
     if (focus) $('tab-' + name).focus();
   }
+  function selectTab(name, focus) { initialDiscovery = ''; switchTab(name, focus); }
+  function discoveryUnavailableMessage() {
+    const source = getSource(DISCOVERY_SOURCE_ID);
+    if (source && isSupported(source) && source._enabled) return '';
+    if (source && isSupported(source)) return '九霄中文网已在此设备停用。请到“我的书源”中启用，再点击分类入口；也可以手动选择其他书源按关键词搜索。';
+    if (state.removedBuiltin.includes(DISCOVERY_SOURCE_ID)) return '九霄中文网已在此设备删除。请到“我的书源”中点击“恢复内置书源”，再点击分类入口；也可以选择其他书源按关键词搜索。';
+    return '九霄中文网分类书源暂未加载成功。可以在“我的书源”中重试“恢复内置书源”，或选择其他已启用书源按关键词搜索。';
+  }
+  function updateDiscoveryState() {
+    const source = getSource($('search-source').value);
+    const query = $('search-query').value.trim();
+    const genre = source && source.type === 'jiuxiao' && DISCOVERY_GENRES.includes(query) ? query : '';
+    document.querySelectorAll('[data-discover-genre]').forEach((node) => {
+      const selected = node.dataset.discoverGenre === genre;
+      node.classList.toggle('active', selected);
+      node.setAttribute('aria-pressed', String(selected));
+    });
+    $('discovery-note').textContent = genre
+      ? '当前浏览九霄中文网的“' + (genre === '玄幻' ? '玄幻' : '仙侠') + '”真实分类' + (genre === '修仙' ? '（修仙入口）' : '') + '。作品与目录实时读取；正文是否完整、可读，可以打开作品后逐章检测。'
+      : source ? '当前书源：' + sourceName(source) + '。输入书名、作者或关键词搜索；上方分类入口使用九霄中文网，修仙对应“仙侠”分类。'
+      : '上方入口使用九霄中文网的真实分类；修仙对应“仙侠”分类。也可选择其他已启用书源按关键词搜索。';
+    const message = discoveryUnavailableMessage();
+    $('discovery-unavailable').hidden = !message;
+    $('discovery-unavailable-message').textContent = message;
+  }
+  function clearSearchResults() {
+    abortTask('search'); abortTask('book'); abortTask('chapter');
+    state.activeBook = null;
+    state.search.books = [];
+    $('search-submit').disabled = false;
+    $('search-results').replaceChildren();
+    $('search-pagination').hidden = true;
+    $('book-detail').hidden = true;
+    $('reader').hidden = true;
+    status('search-status', '');
+  }
+  function discoverGenre(genre) {
+    initialDiscovery = '';
+    if (!DISCOVERY_GENRES.includes(genre)) return;
+    switchTab('search');
+    clearSearchResults();
+    $('search-query').value = genre;
+    const source = getSource(DISCOVERY_SOURCE_ID);
+    const url = new URL(location.href);
+    url.searchParams.set('genre', genre);
+    history.replaceState({}, '', url.pathname + url.search + url.hash);
+    if (!source || !source._enabled || !isSupported(source)) {
+      $('search-source').value = '';
+      updateDiscoveryState();
+      status('search-status', discoveryUnavailableMessage(), 'error');
+      $('search-results').append(emptyState('先选好这次修行的入口。', '启用或恢复九霄中文网后再选分类，也可以手动选择其他书源搜索关键词。'));
+      return;
+    }
+    $('search-source').value = source._key;
+    updateDiscoveryState();
+    searchBooks(1);
+  }
   function tabKeys(selector, attribute, switcher) {
     const nodes = Array.from(document.querySelectorAll(selector));
     nodes.forEach((node, index) => node.addEventListener('keydown', (event) => {
@@ -183,13 +244,13 @@ export const sourcesClient = String.raw`
       const compatible = isSupported(source);
       const card = el('article', 'source-card' + (!source._enabled ? ' is-disabled' : ''));
       const top = el('div', 'source-card-top');
-      const icon = el('div', 'source-icon' + (source.type === 'pixiv' ? ' pixiv' : ''), source.type === 'pixiv' ? 'P' : source.type === 'github-catalog' ? '古' : source.type === 'huaben' ? '话' : source.type === 'unsupported' ? '◇' : 'J');
+      const icon = el('div', 'source-icon' + (source.type === 'pixiv' ? ' pixiv' : source.type === 'jiuxiao' ? ' jiuxiao' : ''), source.type === 'pixiv' ? 'P' : source.type === 'jiuxiao' ? '仙' : source.type === 'github-catalog' ? '古' : source.type === 'huaben' ? '话' : source.type === 'unsupported' ? '◇' : 'J');
       icon.setAttribute('aria-hidden', 'true');
       const titleBlock = el('div', 'source-title-block');
       const title = el('div', 'source-card-title');
       title.append(el('h3', '', sourceName(source)));
       if (source._builtin) title.append(el('span', 'badge', '内置'));
-      const modeLabel = source.type === 'github-catalog' ? 'GitHub 古典小说' : source.type === 'huaben' ? '公开免费章节' : source.type === 'pixiv' ? '小说适配' : '声明式 JSON';
+      const modeLabel = source.type === 'jiuxiao' ? '玄幻 / 仙侠分类' : source.type === 'github-catalog' ? 'GitHub 古典小说' : source.type === 'huaben' ? '公开免费章节' : source.type === 'pixiv' ? '小说适配' : '声明式 JSON';
       title.append(el('span', 'badge ' + (compatible ? 'good' : 'warn'), compatible ? modeLabel : '暂不兼容'));
       titleBlock.append(title, el('p', 'source-url', source.baseUrl || source.bookSourceUrl || source.url || '未提供地址'));
       const toggle = el('label', 'toggle');
@@ -210,14 +271,17 @@ export const sourcesClient = String.raw`
       const capabilities = el('div', 'source-capabilities');
       (compatible ? ['✓ 作品搜索', '✓ 目录阅读', '✓ 正文检测'] : ['配置已保存', '不支持文字检测']).forEach((text) => capabilities.append(el('span', '', text)));
       const actions = el('div', 'source-actions');
-      const search = button('搜索', '', () => { $('search-source').value = source._key; switchTab('search'); $('search-query').focus(); });
+      const search = button('搜索', '', () => { initialDiscovery = ''; clearSearchResults(); $('search-source').value = source._key; switchTab('search'); updateDiscoveryState(); $('search-query').focus(); });
       const check = button('检测', '', () => prepareCheck(source, '', false));
       search.disabled = check.disabled = !source._enabled || !compatible;
       actions.append(search, check);
       if (compatible && safeLink(source.exampleBookUrl)) {
         const example = button('打开示例作品', '', () => {
+          initialDiscovery = '';
+          clearSearchResults();
           $('search-source').value = source._key;
           switchTab('search');
+          updateDiscoveryState();
           openBook(source, source.exampleBookUrl);
         });
         example.disabled = !source._enabled;
@@ -234,6 +298,7 @@ export const sourcesClient = String.raw`
       list.append(card);
     });
     refreshSelects();
+    updateDiscoveryState();
   }
   function refreshSelects() {
     ['search-source', 'check-source'].forEach((id) => {
@@ -250,10 +315,12 @@ export const sourcesClient = String.raw`
   function setSourceEnabled(source, enabled) {
     if (state.checkContext && state.checkContext.sourceId === source._key) cancelCheck('检测书源的启用状态已改变，请重新选择书源后检测。');
     source._enabled = enabled;
+    if (!enabled && (state.search.sourceId === source._key || state.activeBook && state.activeBook.source._key === source._key)) clearSearchResults();
     saveSources(); renderSources(); toast(source._enabled ? '书源已启用' : '书源已停用');
   }
   function removeSource(source) {
     if (state.checkContext && state.checkContext.sourceId === source._key) cancelCheck('检测书源已删除，本次未完成的章节不能算作通过。');
+    if (state.search.sourceId === source._key || state.activeBook && state.activeBook.source._key === source._key) clearSearchResults();
     state.sources = state.sources.filter((item) => item._key !== source._key);
     if (source._builtin && !state.removedBuiltin.includes(source._key)) state.removedBuiltin.push(source._key);
     saveSources();
@@ -352,10 +419,12 @@ export const sourcesClient = String.raw`
     finally { if (state.tasks.get('import') === controller) $('import-submit').disabled = false; }
   }
   async function searchBooks(page) {
+    initialDiscovery = '';
     let source;
     try { source = activeSource('search-source'); } catch (error) { status('search-status', error.message, 'error'); return; }
     const query = $('search-query').value.trim();
     if (!query) { $('search-query').focus(); return; }
+    clearSearchResults();
     const controller = newTask('search');
     state.search = { sourceId: source._key, query, page: page || 1, books: [] };
     $('search-submit').disabled = true;
@@ -364,20 +433,23 @@ export const sourcesClient = String.raw`
     $('search-pagination').hidden = true;
     $('book-detail').hidden = true;
     $('reader').hidden = true;
-    status('search-status', '正在向“' + sourceName(source) + '”搜索真实作品…', 'loading');
+    updateDiscoveryState();
+    const isCategory = source.type === 'jiuxiao' && DISCOVERY_GENRES.includes(query);
+    status('search-status', isCategory ? '正在读取九霄中文网“' + (query === '玄幻' ? '玄幻' : '仙侠') + '”分类的真实作品…' : '正在向“' + sourceName(source) + '”搜索真实作品…', 'loading');
     try {
       const data = await api('search', { source: wireSource(source), query, page: state.search.page }, controller.signal);
       if (!isCurrent('search', controller)) return;
       const books = Array.isArray(data.books) ? data.books : [];
       state.search.books = books;
       renderSearchResults(books, source);
-      status('search-status', '第 ' + state.search.page + ' 页 · 返回 ' + books.length + ' 部作品' + (data.note ? ' · ' + data.note : ''));
+      const note = data.notice || data.note;
+      status('search-status', '第 ' + state.search.page + ' 页 · 返回 ' + books.length + ' 部作品' + (note ? ' · ' + note : ''));
       $('search-pagination').hidden = !books.length && state.search.page === 1;
       $('search-page-label').textContent = '第 ' + state.search.page + ' 页';
       $('search-prev').disabled = state.search.page <= 1;
-      $('search-next').disabled = data.hasNext === false || books.length === 0;
+      $('search-next').disabled = data.hasMore === false || data.hasNext === false || books.length === 0;
     } catch (error) {
-      if (error.name !== 'AbortError') {
+      if (isCurrent('search', controller) && error.name !== 'AbortError') {
         status('search-status', errorText(error), 'error');
         $('search-results').replaceChildren(emptyState('这一次，还没能连接上。', '网站限制、登录要求或网络波动都可能影响结果。可以稍后重试，或直接打开作品链接。'));
       }
@@ -401,9 +473,12 @@ export const sourcesClient = String.raw`
     });
   }
   async function openBook(source, bookUrl) {
+    initialDiscovery = '';
     if (!bookUrl) { status('search-status', '此结果未提供作品链接。', 'error'); return; }
     source = source && getSource(source._key);
     if (!source || !source._enabled || !isSupported(source)) { status('search-status', '此书源已停用或删除，请重新启用后打开作品。', 'error'); return; }
+    abortTask('search');
+    $('search-submit').disabled = false;
     const controller = newTask('book');
     abortTask('chapter');
     $('reader').hidden = true;
@@ -418,7 +493,7 @@ export const sourcesClient = String.raw`
       renderBook();
       status('search-status', '已读取作品与目录。');
       $('book-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } catch (error) { if (error.name !== 'AbortError') { $('book-detail').hidden = true; status('search-status', errorText(error), 'error'); } }
+    } catch (error) { if (isCurrent('book', controller) && error.name !== 'AbortError') { $('book-detail').hidden = true; status('search-status', errorText(error), 'error'); } }
   }
   function chaptersFor(book) { return Array.isArray(book.chapters) ? book.chapters : []; }
   function chapterNumber(chapter, position) { return Number(chapter.index || chapter.chapterNumber) || position + 1; }
@@ -514,6 +589,7 @@ export const sourcesClient = String.raw`
     $('book-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   function prepareCheck(source, url, run) {
+    initialDiscovery = '';
     source = source && getSource(source._key);
     if (!source || !source._enabled || !isSupported(source)) { toast('请先启用此书源后再检测。'); return; }
     cancelCheck('已切换检测入口或作品，旧检测已停止。请根据当前书源与作品链接重新检测。');
@@ -656,8 +732,10 @@ export const sourcesClient = String.raw`
     }
   }
 
-  document.querySelectorAll('[data-tab]').forEach((node) => node.addEventListener('click', () => switchTab(node.dataset.tab)));
-  tabKeys('[data-tab]', 'tab', switchTab);
+  document.querySelectorAll('[data-tab]').forEach((node) => node.addEventListener('click', () => selectTab(node.dataset.tab)));
+  tabKeys('[data-tab]', 'tab', selectTab);
+  document.querySelectorAll('[data-discover-genre]').forEach((node) => node.addEventListener('click', () => discoverGenre(node.dataset.discoverGenre)));
+  $('discovery-manage').addEventListener('click', () => selectTab('manage', true));
   document.querySelectorAll('[data-import-tab]').forEach((node) => node.addEventListener('click', () => importTab(node.dataset.importTab)));
   tabKeys('[data-import-tab]', 'importTab', importTab);
   $('add-source').addEventListener('click', () => { status('import-status', ''); $('import-dialog').showModal(); });
@@ -684,7 +762,8 @@ export const sourcesClient = String.raw`
   $('direct-book-form').addEventListener('submit', (event) => { event.preventDefault(); try { openBook(activeSource('search-source'), $('direct-book-url').value.trim()); } catch (error) { status('search-status', errorText(error), 'error'); } });
   $('search-prev').addEventListener('click', () => searchBooks(Math.max(1, state.search.page - 1)));
   $('search-next').addEventListener('click', () => searchBooks(state.search.page + 1));
-  $('search-source').addEventListener('change', () => { abortTask('search'); abortTask('book'); abortTask('chapter'); $('search-submit').disabled = false; $('search-results').replaceChildren(); $('search-pagination').hidden = true; $('book-detail').hidden = true; $('reader').hidden = true; status('search-status', ''); });
+  $('search-source').addEventListener('change', () => { initialDiscovery = ''; clearSearchResults(); status('search-status', ''); updateDiscoveryState(); });
+  $('search-query').addEventListener('input', () => { initialDiscovery = ''; updateDiscoveryState(); });
   $('reader-prev').addEventListener('click', () => openChapter(state.readerIndex - 1));
   $('reader-next').addEventListener('click', () => openChapter(state.readerIndex + 1));
   $('reader-directory').addEventListener('click', backToDirectory);
@@ -698,6 +777,17 @@ export const sourcesClient = String.raw`
   loadSaved();
   renderSources();
   $('search-results').append(emptyState('下一段故事，从一个关键词开始。', '选择书源，输入书名、作者或关键词。也可以直接打开作品链接。'));
-  loadBuiltin(false);
+  $('nav-discover').toggleAttribute('aria-current', location.pathname === '/');
+  $('nav-manage').toggleAttribute('aria-current', location.pathname !== '/');
+  (location.pathname === '/' ? $('nav-discover') : $('nav-manage')).setAttribute('aria-current', 'page');
+  if (initialDiscovery) {
+    switchTab('search');
+    $('search-query').value = initialDiscovery;
+    status('search-status', '正在加载书源，随后读取真实分类…', 'loading');
+  }
+  loadBuiltin(false).then(() => {
+    document.querySelectorAll('[data-discover-genre]').forEach((node) => { node.disabled = false; });
+    if (initialDiscovery) discoverGenre(initialDiscovery);
+  });
 })();
 `;

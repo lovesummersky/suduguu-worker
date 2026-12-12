@@ -14,7 +14,7 @@ export function getHuabenSource() {
     id: 'huaben-public', name: '话本小说 · 公开免费章节', type: 'huaben', baseUrl: WEB,
     sourceUrl: SOURCE_URL, repositoryUrl: 'https://github.com/tickmao/Novel',
     license: 'MIT', attribution: 'Copyright (c) 2026 Tickmao', originalFormat: 'Legado', revision: REVISION,
-    exampleBookUrl: `${WEB}/book/11397155.html`,
+    exampleBookUrl: `${WEB}/book/8925906.html`,
     compatibility: {
       supported: true, mode: 'native-huaben', issues: [],
       limitations: ['使用专用公开 GET 适配器，不执行原源脚本或导入请求头。', '只读取目录明确标为 FREE 且已发布的章节；其他章节保留序号并标为不可读。', '开源许可仅适用于书源配置，不代表作品正文的授权。访问限制会直接报告。'],

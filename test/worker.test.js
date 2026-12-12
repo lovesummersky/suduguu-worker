@@ -5,16 +5,8 @@ import worker from '../src/index.js';
 
 const request = (path, init) => new Request(`https://reader.example${path}`, init);
 
-test('home and source pages remain reachable with working navigation and browser scripts', async () => {
-  const home = await worker.fetch(request('/'));
-  assert.equal(home.status, 200);
-  const html = await home.text();
-  assert.match(html, /href="\/sources"/);
-  const inline = html.match(/<script>([\s\S]*?)<\/script>/);
-  assert.ok(inline, 'homepage includes its existing application');
-  assert.doesNotThrow(() => new Script(inline[1]));
-
-  for (const path of ['/sources', '/sources/']) {
+test('home opens the real reading app and the previous interface stays labelled as a demo', async () => {
+  for (const path of ['/', '/?genre=玄幻', '/sources', '/sources/']) {
     const page = await worker.fetch(request(path));
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-type'), /^text\/html/);
@@ -23,7 +15,16 @@ test('home and source pages remain reachable with working navigation and browser
     assert.match(content, /src="\/sources-client\.js"/);
     assert.match(content, /href="\/sources\.css"/);
     assert.match(content, /第 1、100、200 章/);
+    assert.match(content, /href="\/sources"/);
+    assert.doesNotMatch(content, /id="app"/);
   }
+  const demo = await worker.fetch(request('/demo'));
+  assert.equal(demo.status, 200);
+  const html = await demo.text();
+  assert.match(html, /本页书单、排行和正文为示例/);
+  const inline = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(inline);
+  assert.doesNotThrow(() => new Script(inline[1]));
 });
 
 test('source assets have correct MIME types and JavaScript is directly executable', async () => {
@@ -43,10 +44,12 @@ test('source API is JSON and unknown APIs never fall back to successful HTML', a
   assert.equal(builtin.status, 200);
   assert.equal(builtin.headers.get('cache-control'), 'no-store');
   const { sources } = await builtin.json();
-  assert.equal(sources.length, 9);
-  assert.equal(sources.filter(source => source.compatibility.supported).length, 6);
+  assert.equal(sources.length, 10);
+  assert.equal(sources.filter(source => source.compatibility.supported).length, 7);
   assert.equal(sources.filter(source => source.type === 'github-catalog').length, 3);
   assert.equal(sources.filter(source => source.type === 'huaben').length, 1);
+  assert.equal(sources.filter(source => source.type === 'jiuxiao').length, 1);
+  assert.equal(sources[0].id, 'jiuxiao-public');
   for (const path of ['/api/sources/missing', '/api/missing']) {
     const response = await worker.fetch(request(path));
     assert.equal(response.status, 404);

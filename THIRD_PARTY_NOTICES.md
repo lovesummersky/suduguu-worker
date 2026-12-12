@@ -20,6 +20,18 @@ The reader independently implements a restricted adapter for the public GET endp
 
 Copyright (c) 2026 Tickmao
 
+## Jiuxiao source configuration
+
+Repository: https://github.com/tickmao/Novel
+
+Pinned revision: `0bed91e06818597258271229ff9748e44b1df695`
+
+Source configuration: `sources/legado/full.json`, 九霄中文网 entry.
+
+The reader independently implements public GET JSON endpoints for categories, search, full catalogues and chapter text. Imported JavaScript is never executed. Upstream text is retrieved on demand and is not bundled or relicensed by this repository; the configuration license does not grant rights to novels. The upstream may insert site notices or alter individual characters.
+
+Copyright (c) 2026 Tickmao
+
 ## Linpx source provenance
 
 Documentation: https://pixivsource.pages.dev/Linpx
@@ -30,7 +42,7 @@ The application records the names and provenance of the two entries as unsupport
 
 ## MIT license
 
-The following MIT license text applies to the Chinese classical novel catalogue and Huaben source configuration identified above, with their respective copyright notices.
+The following MIT license text applies to the Chinese classical novel catalogue, Huaben and Jiuxiao source configurations identified above, with their respective copyright notices.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
