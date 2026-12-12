@@ -1,3 +1,8 @@
+import { handleSourceApi } from './sources.js';
+import { sourcesHtml } from './sources-page.js';
+import { sourcesClient } from './sources-client.js';
+import { sourcesCss } from './sources-style.js';
+
 const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -56,7 +61,7 @@ const html = `<!doctype html>
     function chapterName(index){return chapters[index]||\`第\${index+1}章　继续前行\`}
     function openReader(id,index=0){state.book=id;const b=getBook(id);state.chapter=Math.max(0,Math.min(b.chapter-1,Number(index)||0));state.page='reader';state.history=[{id,chapter:state.chapter,title:b.title,chapterTitle:chapterName(state.chapter),time:Date.now()},...state.history.filter(x=>x.id!==id)].slice(0,20);saveStore();history.replaceState({},'',\`#read/\${id}/\${state.chapter+1}\`);render();window.scrollTo(0,0)}
     function routeFromHash(){const h=location.hash.slice(1).split('/');if(h[0]==='book'&&h[1]){state.book=h[1];state.page='detail'}else if(h[0]==='read'&&h[1]){state.book=h[1];state.chapter=Math.min(getBook(h[1]).chapter-1,Math.max(0,(Number(h[2])||1)-1));state.page='reader'}else if(h[0]==='list'&&h[1]){state.page=h[1]}else state.page='home'}
-    function header(){return \`<header class="topbar"><div class="top-inner"><a class="brand" href="#" data-action="home"><span class="brand-mark">读</span><span>慢读</span></a><nav class="nav"><button data-page="home" class="\${state.page==='home'?'active':''}">首页</button><button data-page="rank">排行榜</button><button data-page="complete">完结精选</button><button data-page="latest">最新更新</button><button data-page="category">分类</button></nav><div class="top-actions"><button class="search-pill" data-action="search" aria-label="搜索小说">⌕ <span>搜书名、作者…</span><kbd>⌘ K</kbd></button><button class="circle-btn" data-action="history" aria-label="阅读记录">◷</button><button class="circle-btn menu-trigger" data-action="menu" aria-label="打开菜单">☰</button></div></div></header>\`}
+    function header(){return \`<header class="topbar"><div class="top-inner"><a class="brand" href="#" data-action="home"><span class="brand-mark">读</span><span>慢读</span></a><nav class="nav"><button data-page="home" class="\${state.page==='home'?'active':''}">首页</button><button data-page="rank">排行榜</button><button data-page="complete">完结精选</button><button data-page="latest">最新更新</button><button data-page="category">分类</button><a href="/sources">书源</a></nav><div class="top-actions"><button class="search-pill" data-action="search" aria-label="搜索小说">⌕ <span>搜书名、作者…</span><kbd>⌘ K</kbd></button><button class="circle-btn" data-action="history" aria-label="阅读记录">◷</button><button class="circle-btn menu-trigger" data-action="menu" aria-label="打开菜单">☰</button></div></div></header>\`}
     function bookCard(b){return \`<article class="book-card">\${cover(b)}<div class="book-info"><a href="#book/\${b.id}" class="book-title" data-open="\${b.id}">\${escapeHtml(b.title)}</a><div class="book-author">\${escapeHtml(b.author)}</div><p class="book-desc">\${escapeHtml(b.desc)}</p><div class="meta-row"><span class="tag">\${escapeHtml(b.genre)}</span><span class="tag muted">\${escapeHtml(b.status)}</span></div><div class="book-foot">\${b.chapter} 章 · \${b.updated}更新</div></div></article>\`}
     function section(title,note,items,action='latest'){return \`<section class="section"><div class="section-head"><div><h2 class="section-title">\${title}</h2><div class="section-note">\${note}</div></div><button class="more-btn" data-page="\${action}">更多 →</button></div><div class="book-list">\${items.map(bookCard).join('')}</div></section>\`}
     function side(){const rank=[...books].sort((a,b)=>parseFloat(b.heat)-parseFloat(a.heat));return \`<aside class="sidebar"><section class="side-panel"><h3 class="side-title">本周人气榜</h3><ol class="rank-list">\${rank.slice(0,6).map((b,i)=>\`<li class="rank-item"><span class="rank-num">0\${i+1}</span><a class="rank-name" data-open="\${b.id}">\${escapeHtml(b.title)}</a><span class="rank-genre">\${b.genre}</span></li>\`).join('')}</ol><button class="more-btn" data-page="rank" style="margin-top:12px;padding:0">查看完整榜单 →</button></section><section class="side-panel"><h3 class="side-title">按分类找书</h3><div class="mini-tags">\${genres.map(g=>\`<button data-genre="\${g}">\${g}</button>\`).join('')}</div></section><section class="banner-card"><b>把故事留在身边</b><span>书签和阅读记录保存在当前设备，随时接着读。</span><br><button data-page="saved">查看我的书架 →</button></section></aside>\`}
@@ -69,7 +74,7 @@ const html = `<!doctype html>
       return \`<main class="layout"><div class="page-head"><h1>\${title}</h1><p>\${state.page==='rank'?'根据读者喜爱整理的作品榜单。':'筛选题材与状态，发现刚好合心意的故事。'}</p></div>\${filters}<div class="result-count">共 \${list.length} 本作品</div><div class="listing-grid">\${list.length?list.map(bookCard).join(''):'<div class="empty" style="grid-column:1/-1">这里还没有收藏的书。打开一本喜欢的作品，点亮书签即可加入书架。</div>'}</div></main>\`}
     function detail(){const b=getBook(state.book),saved=state.saved.includes(b.id);return \`<main class="layout detail-wrap"><div class="breadcrumb"><a data-page="home">首页</a>　/　<a data-genre="\${b.genre}">\${b.genre}小说</a>　/　\${escapeHtml(b.title)}</div><section class="detail-card">\${cover(b)}<div class="detail-info"><div class="meta-row"><span class="tag">\${b.genre}</span><span class="tag muted">\${b.status}</span></div><h1>\${escapeHtml(b.title)}</h1><div class="detail-author">\${escapeHtml(b.author)}　·　\${b.status==='已完结'?'全文完':'持续更新中'}</div><p class="detail-desc">\${escapeHtml(b.desc)}</p><div class="detail-stats"><span><b>\${b.chapter}</b>总章节</span><span><b>\${b.words}</b>作品字数</span><span><b>\${b.heat}</b>读者喜欢</span></div><div class="button-row"><button class="primary-btn" data-read="\${b.id}">开始阅读</button><button data-save="\${b.id}">\${saved?'✓ 已加入书架':'＋ 加入书架'}</button><button data-action="share">分享作品</button></div></div></section><section class="chapters"><div class="chapter-head"><h2>目录</h2><button class="more-btn" data-modal="chapters">查看全部 \${b.chapter} 章 →</button></div><div class="chapter-grid">\${chapters.slice(0,6).map((c,i)=>\`<button class="chapter-link" data-read="\${b.id}" data-chapter="\${i}">\${c}</button>\`).join('')}</div></section></main>\`}
     function reader(){const b=getBook(state.book),name=chapterName(state.chapter);const text=Array.from({length:7},(_,i)=>paragraphs[(i+state.chapter)%paragraphs.length]);return \`<main class="layout reader-shell"><div class="reader-top"><button data-open="\${b.id}">← 返回作品</button><span>\${escapeHtml(b.title)} · \${state.chapter+1}/\${b.chapter}</span><button data-action="settings">Aa 阅读设置</button></div><article class="reader-paper" style="--reader-size:\${state.font}px"><h1>\${escapeHtml(name)}</h1><div class="reader-text">\${text.map(t=>\`<p>\${t}</p>\`).join('')}</div><div class="reader-actions"><button data-chapter-step="-1" \${state.chapter===0?'disabled':''}>上一章</button><button data-modal="chapters">目录</button><button data-chapter-step="1" \${state.chapter>=b.chapter-1?'disabled':''}>下一章</button></div></article></main>\`}
-    function menuOverlay(){return \`<div class="modal-backdrop" data-dismiss="menu"><section class="modal"><button class="modal-x" data-action="close">×</button><h2>慢读书房</h2>\${[['home','首页'],['rank','排行榜'],['complete','完结精选'],['latest','最新更新'],['category','小说分类'],['saved','我的书架'],['history','阅读记录'],['search','搜索小说']].map(([id,label])=>\`<button class="chapter-link" data-page="\${id}" style="display:block;width:100%;text-align:left">\${label}　→</button>\`).join('')}<div class="settings-row"><span>阅读主题</span><div class="settings-themes"><button class="theme-dot" data-theme="light" style="background:#f7f3ec"></button><button class="theme-dot" data-theme="night" style="background:#26332b"></button></div></div></section></div>\`}
+    function menuOverlay(){return \`<div class="modal-backdrop" data-dismiss="menu"><section class="modal"><button class="modal-x" data-action="close">×</button><h2>慢读书房</h2>\${[['home','首页'],['rank','排行榜'],['complete','完结精选'],['latest','最新更新'],['category','小说分类'],['saved','我的书架'],['history','阅读记录'],['search','搜索小说']].map(([id,label])=>\`<button class="chapter-link" data-page="\${id}" style="display:block;width:100%;text-align:left">\${label}　→</button>\`).join('')}<a class="chapter-link" href="/sources" style="display:block;width:100%;text-align:left">书源管理与检测　→</a><div class="settings-row"><span>阅读主题</span><div class="settings-themes"><button class="theme-dot" data-theme="light" style="background:#f7f3ec"></button><button class="theme-dot" data-theme="night" style="background:#26332b"></button></div></div></section></div>\`}
     function chapterModal(){const b=getBook(state.book);return \`<div class="modal-backdrop" data-dismiss="modal"><section class="modal"><button class="modal-x" data-action="close">×</button><h2>章节目录 · \${escapeHtml(b.title)}</h2><div class="modal-list">\${Array.from({length:b.chapter},(_,i)=>\`<button data-read="\${state.book}" data-chapter="\${i}">\${chapterName(i)}</button>\`).join('')}</div></section></div>\`}
     function settings(){return \`<div class="settings-pop"><button class="modal-x" data-action="settings" style="float:right">×</button><h3>阅读设置</h3><div class="settings-row"><span>字体大小</span><div class="stepper"><button data-font="-1">−</button><span>\${state.font}px</span><button data-font="1">＋</button></div></div><div class="settings-row"><span>主题</span><div class="settings-themes"><button class="theme-dot" data-theme="light" style="background:#f7f3ec"></button><button class="theme-dot" data-theme="night" style="background:#26332b"></button></div></div><div class="settings-row"><span>阅读背景</span><span>护眼柔光</span></div></div>\`}
     function runSearch(){const input=document.getElementById('queryInput');state.query=(input?.value||'').trim();render()}
@@ -92,12 +97,29 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/favicon.ico") return new Response(null, { status: 204 });
-    return new Response(html, {
+    if (url.pathname.startsWith('/api/sources/')) return handleSourceApi(request, url);
+    if (url.pathname.startsWith('/api/')) {
+      return Response.json({ error: { code: 'NOT_FOUND', message: '没有这个接口。' } }, {
+        status: 404, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+      });
+    }
+    if (!['GET', 'HEAD'].includes(request.method)) {
+      return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+    }
+    const assets = {
+      '/sources.css': [sourcesCss, 'text/css; charset=utf-8'],
+      '/sources-client.js': [sourcesClient, 'text/javascript; charset=utf-8'],
+    };
+    const sourcePage = url.pathname === '/sources' || url.pathname === '/sources/';
+    const [body, contentType] = assets[url.pathname] || [sourcePage ? sourcesHtml : html, 'text/html; charset=utf-8'];
+    return new Response(request.method === 'HEAD' ? null : body, {
       headers: {
-        "content-type": "text/html; charset=utf-8",
+        "content-type": contentType,
         "cache-control": "public, max-age=0, must-revalidate",
         "x-content-type-options": "nosniff",
         "referrer-policy": "strict-origin-when-cross-origin",
+        "x-frame-options": "DENY",
+        ...(sourcePage ? { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" } : {}),
       },
     });
   },
