@@ -3,10 +3,11 @@ export const sourcesClient = String.raw`
   'use strict';
   const STORE_KEY = 'slow-sources:v1';
   const PREF_KEY = 'slow-source-reader:v1';
+  const INPUT_LIMIT = 650000;
   const PIXIV_SOURCE_URL = 'https://raw.githubusercontent.com/DowneyRem/PixivSource/main/pixiv.json';
   const TARGETS = [1, 100, 200];
   const $ = (id) => document.getElementById(id);
-  const state = { sources: [], removedBuiltin: [], builtin: [], importMode: 'url', fileText: '', search: { query: '', page: 1, sourceId: '', books: [] }, activeBook: null, readerIndex: 0, readerChapter: null, checking: false, tasks: new Map(), font: 19, night: false };
+  const state = { sources: [], removedBuiltin: [], builtin: [], importMode: 'url', fileText: '', search: { query: '', page: 1, sourceId: '', books: [] }, activeBook: null, readerIndex: 0, readerChapter: null, checking: false, checkContext: null, tasks: new Map(), font: 19, night: false };
   let toastTimer;
   const template = {
     schemaVersion: 1, name: '我的 JSON 书源', type: 'json', baseUrl: 'https://books.your-domain.com',
@@ -108,6 +109,12 @@ export const sourcesClient = String.raw`
     state.tasks.delete(name);
   }
   async function api(endpoint, data, parentSignal) {
+    const requestBody = data === undefined ? undefined : JSON.stringify(data);
+    if (requestBody !== undefined && new Blob([requestBody]).size > INPUT_LIMIT) {
+      const sizeError = new Error('请求 JSON（含封装字段）超过 650,000 字节，请缩小或拆分配置后导入。');
+      sizeError.code = 'INPUT_TOO_LARGE';
+      throw sizeError;
+    }
     const controller = new AbortController();
     let timedOut = false;
     const onAbort = () => controller.abort();
@@ -120,7 +127,7 @@ export const sourcesClient = String.raw`
       const response = await fetch('/api/sources/' + endpoint, {
         method: data === undefined ? 'GET' : 'POST',
         headers: data === undefined ? {} : { 'content-type': 'application/json' },
-        body: data === undefined ? undefined : JSON.stringify(data), signal: controller.signal
+        body: requestBody, signal: controller.signal
       });
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) throw new Error('服务器没有返回可读取的 JSON，请稍后重试。');
@@ -190,7 +197,7 @@ export const sourcesClient = String.raw`
       switchInput.disabled = !compatible;
       switchInput.setAttribute('role', 'switch');
       switchInput.setAttribute('aria-label', (compatible ? '启用书源：' : '此书源不支持文字阅读：') + sourceName(source));
-      switchInput.addEventListener('change', () => { source._enabled = switchInput.checked; saveSources(); renderSources(); toast(source._enabled ? '书源已启用' : '书源已停用'); });
+      switchInput.addEventListener('change', () => setSourceEnabled(source, switchInput.checked));
       toggle.append(el('span', '', source._enabled ? '已启用' : compatible ? '已停用' : '不支持'), switchInput, el('span', 'toggle-track'));
       top.append(icon, titleBlock, toggle);
       const issues = source.compatibility && Array.isArray(source.compatibility.issues) ? source.compatibility.issues : [];
@@ -202,7 +209,7 @@ export const sourcesClient = String.raw`
       (compatible ? ['✓ 作品搜索', '✓ 目录阅读', '✓ 正文检测'] : ['配置已保存', '不支持文字检测']).forEach((text) => capabilities.append(el('span', '', text)));
       const actions = el('div', 'source-actions');
       const search = button('搜索', '', () => { $('search-source').value = source._key; switchTab('search'); $('search-query').focus(); });
-      const check = button('检测', '', () => { $('check-source').value = source._key; switchTab('check'); $('check-book-url').focus(); });
+      const check = button('检测', '', () => prepareCheck(source, '', false));
       search.disabled = check.disabled = !source._enabled || !compatible;
       actions.append(search, check, button('导出', '', () => exportSources([source])), button('删除', 'delete-source', () => removeSource(source)));
       foot.append(capabilities, actions);
@@ -223,7 +230,13 @@ export const sourcesClient = String.raw`
       select.disabled = !enabled.length || (id === 'check-source' && state.checking);
     });
   }
+  function setSourceEnabled(source, enabled) {
+    if (state.checkContext && state.checkContext.sourceId === source._key) cancelCheck('检测书源的启用状态已改变，请重新选择书源后检测。');
+    source._enabled = enabled;
+    saveSources(); renderSources(); toast(source._enabled ? '书源已启用' : '书源已停用');
+  }
   function removeSource(source) {
+    if (state.checkContext && state.checkContext.sourceId === source._key) cancelCheck('检测书源已删除，本次未完成的章节不能算作通过。');
     state.sources = state.sources.filter((item) => item._key !== source._key);
     if (source._builtin && !state.removedBuiltin.includes(source._key)) state.removedBuiltin.push(source._key);
     saveSources();
@@ -231,6 +244,7 @@ export const sourcesClient = String.raw`
     toast('已删除“' + sourceName(source) + '”；内置书源可随时恢复');
   }
   function mergeSources(sources, builtin) {
+    if (state.checkContext && sources.some((source) => source && keyFor(source) === state.checkContext.sourceId)) cancelCheck('检测书源的配置已更新，请使用新配置重新检测。');
     let added = 0;
     let updated = 0;
     sources.forEach((item) => {
@@ -299,7 +313,7 @@ export const sourcesClient = String.raw`
       } else {
         const text = state.importMode === 'json' ? $('import-json').value.trim() : state.fileText;
         if (!text) throw new Error(state.importMode === 'file' ? '请先选择一个 JSON 文件。' : '请粘贴书源 JSON 内容。');
-        if (new Blob([text]).size > 650 * 1024) throw new Error('配置超过 650 KB，请拆分后导入。');
+        if (new Blob([text]).size > INPUT_LIMIT) throw new Error('配置超过 650,000 字节，请拆分后导入。');
         try { payload = { json: JSON.parse(text) }; }
         catch (_) { throw new Error('JSON 格式有误，请检查引号、逗号和括号。'); }
       }
@@ -485,6 +499,7 @@ export const sourcesClient = String.raw`
   function prepareCheck(source, url, run) {
     source = source && getSource(source._key);
     if (!source || !source._enabled || !isSupported(source)) { toast('请先启用此书源后再检测。'); return; }
+    cancelCheck('已切换检测入口或作品，旧检测已停止。请根据当前书源与作品链接重新检测。');
     $('check-source').value = source._key;
     $('check-book-url').value = url || '';
     switchTab('check');
@@ -523,12 +538,31 @@ export const sourcesClient = String.raw`
     if (result.message) row.append(el('p', 'check-issues', result.message));
     if (existing) existing.replaceWith(row); else $('check-results').append(row);
   }
+  function cancelCheck(reason) {
+    const context = state.checkContext;
+    if (!state.checking || !context) return;
+    abortTask('check');
+    state.checking = false;
+    state.checkContext = null;
+    context.results.filter((result) => ['pending', 'loading'].includes(result.status)).forEach((result) => {
+      result.status = 'cancelled';
+      result.message = '旧检测已停止，此章节尚未取得完整校验结果。';
+      renderCheckRow(result);
+    });
+    const passed = context.results.filter((result) => result.status === 'passed').length;
+    renderCheckProgress('已停止“' + context.sourceName + '”的检测。', reason + ' 已通过 ' + passed + ' / 3 章，结果未完成。', context.results.filter((result) => result.status !== 'cancelled').length, 'failed');
+    $('check-submit').disabled = false;
+    $('check-cancel').hidden = true;
+    $('check-book-url').disabled = false;
+    refreshSelects();
+  }
   async function runCheck(event) {
     if (event) event.preventDefault();
     let source;
     try { source = activeSource('check-source'); } catch (error) { renderCheckProgress('暂时无法开始检测', error.message, 0, 'failed'); return; }
     const bookUrl = $('check-book-url').value.trim();
     if (!safeLink(bookUrl)) { renderCheckProgress('请填写有效的作品链接', '需要 HTTP 或 HTTPS 作品地址；系列作品通常包含更完整的章节目录。', 0, 'failed'); return; }
+    cancelCheck('已开始新的检测，旧检测已停止。');
     const controller = newTask('check');
     state.checking = true;
     $('check-submit').disabled = true;
@@ -537,6 +571,7 @@ export const sourcesClient = String.raw`
     $('check-book-url').disabled = true;
     $('check-results').replaceChildren();
     const results = TARGETS.map((number) => ({ number, status: 'pending' }));
+    state.checkContext = { controller, sourceId: source._key, sourceName: sourceName(source), bookUrl, results };
     results.forEach(renderCheckRow);
     renderCheckProgress('先确认，这部作品的目录。', '正在从“' + sourceName(source) + '”读取真实作品；尚未完成任何章节检测。', 0);
     try {
@@ -579,7 +614,7 @@ export const sourcesClient = String.raw`
       const passed = results.filter((item) => item.status === 'passed').length;
       const uncovered = results.filter((item) => item.status === 'uncovered').length;
       const complete = passed === 3;
-      renderCheckProgress(complete ? '三章全部通过本次检测。' : '本次检测未通过。', (book.title || '此作品') + ' · ' + passed + ' / 3 章通过' + (uncovered ? '，' + uncovered + ' 章未覆盖' : '') + '。' + (complete ? '结果仅代表指定三章，不保证作品全文完整。' : '需第 1、100、200 章全部存在、正文超过 1,000 个非空白字符且可读，才算合格。'), 3, complete ? 'passed' : 'failed');
+      renderCheckProgress(complete ? '三章全部通过本次检测。' : '本次检测未通过。', sourceName(source) + ' · ' + (book.title || '此作品') + ' · ' + passed + ' / 3 章通过' + (uncovered ? '，' + uncovered + ' 章未覆盖' : '') + '。' + (complete ? '结果仅代表指定三章，不保证作品全文完整。' : '需第 1、100、200 章全部存在、正文超过 1,000 个非空白字符且可读，才算合格。'), 3, complete ? 'passed' : 'failed');
       if (book.notice) $('check-progress').append(el('p', 'field-help', book.notice));
       if (safeLink(book.seriesUrl) && book.seriesUrl !== bookUrl) $('check-progress').append(button('改用所属系列链接检测 ↗', 'text-button', () => prepareCheck(source, book.seriesUrl, false)));
     } catch (error) {
@@ -595,6 +630,7 @@ export const sourcesClient = String.raw`
     } finally {
       if (state.tasks.get('check') === controller) {
         state.checking = false;
+        state.checkContext = null;
         $('check-submit').disabled = false;
         $('check-cancel').hidden = true;
         $('check-book-url').disabled = false;
@@ -616,8 +652,8 @@ export const sourcesClient = String.raw`
   $('import-form').addEventListener('submit', importSources);
   $('import-file').addEventListener('change', async () => {
     const file = $('import-file').files[0]; state.fileText = '';
-    if (!file) { $('import-file-name').textContent = '支持 .json，最大 650 KB'; return; }
-    if (file.size > 650 * 1024) { status('import-status', '文件超过 650 KB，请拆分后导入。', 'error'); $('import-file-name').textContent = file.name + ' · 文件过大'; return; }
+    if (!file) { $('import-file-name').textContent = '支持 .json，最多 650,000 字节；导入时含封装字段'; return; }
+    if (file.size > INPUT_LIMIT) { status('import-status', '文件超过 650,000 字节，请拆分后导入。', 'error'); $('import-file-name').textContent = file.name + ' · 文件过大'; return; }
     try { state.fileText = await file.text(); $('import-file-name').textContent = file.name + ' · ' + Math.ceil(file.size / 1024) + ' KB'; status('import-status', '已读取文件，点击“导入书源”检查并保存。'); }
     catch (_) { status('import-status', '无法读取此文件，请重新选择。', 'error'); }
   });
@@ -639,7 +675,7 @@ export const sourcesClient = String.raw`
   $('font-larger').addEventListener('click', () => { state.font = Math.min(28, state.font + 1); applyReaderPrefs(); });
   $('reader-theme').addEventListener('click', () => { state.night = !state.night; applyReaderPrefs(); });
   $('check-form').addEventListener('submit', runCheck);
-  $('check-cancel').addEventListener('click', () => { const controller = state.tasks.get('check'); if (controller) controller.abort(); });
+  $('check-cancel').addEventListener('click', () => cancelCheck('你已停止本次检测，尚未完成的章节不能算作通过。'));
   window.addEventListener('pagehide', () => state.tasks.forEach((controller) => controller.abort()));
   loadSaved();
   renderSources();

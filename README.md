@@ -42,6 +42,8 @@ npx wrangler deploy
 
 原文件属于 Legado 阅读 App 书源，包含 `@js`、Java、登录与 WebView 规则。网站保留书源信息和兼容状态，使用专用 Pixiv 适配器读取公开、全年龄小说与系列，不执行导入文件中的脚本。漫画源保留为不兼容条目，不参与文字阅读或检测。Pixiv 登录、收藏、评论、订阅、漫画及年龄限制内容未移植。Pixiv 访问限制、接口变化或登录要求会作为实际错误展示。
 
+2026 年 12 月 12 日部署验收：原始 JSON 链接导入成功，页面与静态资源正常；当前 Cloudflare Worker 直连 Pixiv 作品与正文接口返回 HTTP 403。页面会显示 `ACCESS_RESTRICTED`，检测不通过。此部署尚未实现 Pixiv 正文在线可读；本机公开接口读取成功不代表 Cloudflare 出口也能访问。
+
 可在“搜索作品”中搜索关键词，或直接粘贴 `https://www.pixiv.net/novel/show.php?id=作品ID`、`https://www.pixiv.net/novel/series/系列ID`。单篇小说只有一章；检测第 100/200 章需要有相应章节的系列目录。
 
 ## 检测规则
@@ -91,7 +93,7 @@ npx wrangler deploy
 
 `bookUrl` 与 `chapterUrl` 可以是同站点的绝对或相对 URL。字段路径支持 `data.books`、`data.chapters[0].title`，不支持任意脚本、CSS/XPath 或 Cookie/登录规则。目录应一次返回完整章节；自定义书源不自动拼接分页目录。原始 Legado 脚本不作为可执行配置保存或导出。
 
-远程请求会限制超时、响应大小、重定向与目标域名，拒绝本机、私网 IP 和跨站点取数。一次最多导入 50 个书源，请求大小限制为 650 KB。服务器不保存书源或阅读数据，换设备前可导出规范化配置。
+远程请求会限制超时、响应大小、重定向与目标域名，拒绝本机、私网 IP 和跨站点取数。一次最多导入 50 个书源，请求 JSON（含封装字段）限制为 650,000 字节。服务器不保存书源或阅读数据，换设备前可导出规范化配置。
 
 ## API 与检查
 
@@ -111,3 +113,11 @@ npx wrangler deploy
 node --test
 npx wrangler deploy --dry-run
 ```
+
+部署后可运行只读线上检查，覆盖真实远程导入、Pixiv 正文和短系列缺章结果：
+
+```sh
+node scripts/smoke.mjs https://你的Worker域名
+```
+
+线上检查使用公开作品作为测试样本；作品被删除、访问受限或接口变化时会明确失败，需要核对上游实际情况。

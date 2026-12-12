@@ -182,6 +182,27 @@ test('DNS resolution and every redirect are checked before fetching target', asy
   await assert.rejects(() => getChapter(custom, chapterUrl, { resolveHost: publicDns, fetch: async () => new Response(null, { status: 302, headers: { location: 'https://evil.readers.org/redirect' } }) }), error => error.code === 'UNSAFE_URL');
 });
 
+test('default fetch retains the global receiver for both DNS and upstream requests in workerd', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const source = { ...custom, baseUrl: 'https://books.fetch-context.org' };
+  try {
+    globalThis.fetch = function (url, init) {
+      assert.equal(this, globalThis, 'runtime global fetch must retain its global receiver');
+      assert.equal(init.redirect, 'manual', 'workerd supports manual redirects without extra compatibility flags');
+      calls.push(url);
+      if (new URL(url).hostname === 'cloudflare-dns.com') {
+        return Promise.resolve(json({ Answer: [{ type: 1, data: '104.16.123.96' }] }));
+      }
+      return Promise.resolve(json({ data: { name: '正文', text: validText } }));
+    };
+    const result = await getChapter(source, 'https://books.fetch-context.org/chapter/1');
+    assert.equal(result.chapter.validation.passed, true);
+    assert.equal(calls.filter(url => new URL(url).hostname === 'cloudflare-dns.com').length, 2);
+    assert.equal(calls.filter(url => new URL(url).hostname === 'books.fetch-context.org').length, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test('access-limited responses, captcha HTML and mapped login pages are never accepted as content', async () => {
   for (const status of [401, 403]) {
     await assert.rejects(() => getChapter(custom, chapterUrl, { resolveHost: publicDns, fetch: async () => new Response('denied', { status }) }), error => error.code === 'ACCESS_RESTRICTED' && error.details.upstreamStatus === status);

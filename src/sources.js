@@ -116,10 +116,10 @@ async function ensurePublicDns(host, options, signal) {
   if (options.resolveHost) {
     addresses = await options.resolveHost(host);
   } else {
-    const fetcher = options.fetch || globalThis.fetch;
+    const fetcher = options.fetch || ((input, init) => globalThis.fetch(input, init));
     const answers = await Promise.all(['A', 'AAAA'].map(async type => {
       const response = await fetcher(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`, {
-        headers: { accept: 'application/dns-json' }, redirect: 'error', signal,
+        headers: { accept: 'application/dns-json' }, redirect: 'manual', signal,
       });
       if (!response.ok) problem('DNS_FAILED', '无法验证书源域名的公开网络地址。', 502);
       const text = await readLimited(response, 65_536);
@@ -143,7 +143,7 @@ async function safeFetch(input, options = {}, constraints = {}) {
   const remaining = options.deadline ? options.deadline - Date.now() : 8000;
   if (remaining <= 0) problem('TIMEOUT', '检测已达到时间限制，请单独重试这一章。', 504);
   const timer = setTimeout(() => controller.abort(), Math.min(8000, remaining));
-  const fetcher = options.fetch || globalThis.fetch;
+  const fetcher = options.fetch || ((input, init) => globalThis.fetch(input, init));
   try {
     for (let redirects = 0; redirects <= 3; redirects++) {
       if (constraints.origin && url.origin !== constraints.origin) problem('UNSAFE_URL', '书源只能请求其 baseUrl 同一站点的接口。');
@@ -171,6 +171,10 @@ async function safeFetch(input, options = {}, constraints = {}) {
   } catch (error) {
     if (error instanceof SourceError) throw error;
     if (controller.signal.aborted || error?.name === 'AbortError') problem('TIMEOUT', '上游请求超时，请稍后重试。', 504);
+    console.warn('Source upstream request failed', {
+      name: asText(error?.name, 80),
+      message: asText(error?.message, 300).replace(/https?:\/\/\S+/gi, '[url]'),
+    });
     problem('NETWORK_ERROR', '无法连接上游站点，请检查书源地址或稍后重试。', 502);
   } finally { clearTimeout(timer); }
 }
