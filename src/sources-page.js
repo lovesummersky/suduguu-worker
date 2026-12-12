@@ -26,6 +26,7 @@ export const sourcesHtml = `<!doctype html>
       <button id="tab-search" class="workspace-tab" role="tab" aria-selected="false" aria-controls="panel-search" tabindex="-1" data-tab="search"><span aria-hidden="true">⌕</span> 分类找书</button>
       <button id="tab-check" class="workspace-tab" role="tab" aria-selected="false" aria-controls="panel-check" tabindex="-1" data-tab="check"><span aria-hidden="true">✓</span> 质量检测</button>
     </div>
+    <div class="book-page-heading" id="book-page-heading" hidden><a class="text-button" href="/?genre=修仙">← 返回找书</a><h1>作品阅读</h1><div class="book-page-actions"><button class="text-button" id="book-page-directory" type="button" disabled>返回作品目录</button><a class="text-button" href="/sources">管理书源 →</a></div></div>
     <div id="global-notice" class="notice" role="status" hidden></div>
     <section id="panel-manage" role="tabpanel" aria-labelledby="tab-manage">
       <div class="manage-layout">
@@ -68,3 +69,8 @@ export const sourcesHtml = `<!doctype html>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/sources-client.js" defer></script>
 </body></html>`;
+
+export const bookHtml = sourcesHtml
+  .replace('<title>玄幻修仙书房 · 慢读</title>', '<title>作品阅读 · 慢读</title>')
+  .replace('<body>', '<body class="book-page">')
+  .replace('id="book-page-heading" hidden', 'id="book-page-heading"');

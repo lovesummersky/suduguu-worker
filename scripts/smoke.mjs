@@ -19,7 +19,7 @@ const check = (condition, message) => { if (!condition) throw new Error(message)
 const checks = [
   ['routes', async () => {
     await Promise.all([
-      ['/', 'text/html'], ['/sources', 'text/html'], ['/demo', 'text/html'],
+      ['/', 'text/html'], ['/sources', 'text/html'], ['/book?source=jiuxiao-public&url=https%3A%2F%2Fjiuxiaozw.com%2Fbook%2F6aa9b7803fdb95f2110b1d5b', 'text/html'], ['/demo', 'text/html'],
       ['/sources.css', 'text/css'], ['/sources-client.js', 'text/javascript'],
     ].map(async ([path, type]) => {
       const response = await fetch(origin + path, { signal: AbortSignal.timeout(15_000) });

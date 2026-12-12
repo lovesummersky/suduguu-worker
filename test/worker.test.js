@@ -27,6 +27,30 @@ test('home opens the real reading app and the previous interface stays labelled 
   assert.doesNotThrow(() => new Script(inline[1]));
 });
 
+test('book links open a dedicated page that can be loaded directly and refreshed', async () => {
+  const params = new URLSearchParams({
+    source: 'jiuxiao-public',
+    url: 'https://jiuxiaozw.com/book/6aa9b7803fdb95f2110b1d5b',
+  });
+  for (const pathname of ['/book', '/book/']) {
+    const path = `${pathname}?${params}`;
+    const first = await worker.fetch(request(path));
+    assert.equal(first.status, 200);
+    assert.match(first.headers.get('content-type'), /^text\/html/);
+    assert.match(first.headers.get('content-security-policy'), /script-src 'self'/);
+    const content = await first.text();
+    assert.match(content, /<body\s+class="book-page"/);
+    assert.match(content, /<title>作品阅读 · 慢读<\/title>/);
+    assert.match(content, /src="\/sources-client\.js"/);
+    assert.match(content, /id="book-detail"/);
+    assert.match(content, /id="reader"/);
+
+    const refreshed = await worker.fetch(request(path));
+    assert.equal(refreshed.status, 200);
+    assert.equal(await refreshed.text(), content);
+  }
+});
+
 test('source assets have correct MIME types and JavaScript is directly executable', async () => {
   const script = await worker.fetch(request('/sources-client.js'));
   assert.match(script.headers.get('content-type'), /^text\/javascript/);
@@ -59,10 +83,13 @@ test('source API is JSON and unknown APIs never fall back to successful HTML', a
 });
 
 test('HEAD does not send page bodies and page routes reject mutation methods', async () => {
-  const head = await worker.fetch(request('/sources', { method: 'HEAD' }));
-  assert.equal(head.status, 200);
-  assert.equal(await head.text(), '');
-  const post = await worker.fetch(request('/sources', { method: 'POST', body: '{}' }));
-  assert.equal(post.status, 405);
-  assert.equal(post.headers.get('allow'), 'GET, HEAD');
+  for (const path of ['/sources', '/book?source=jiuxiao-public&url=https%3A%2F%2Fjiuxiaozw.com%2Fbook%2F6aa9b7803fdb95f2110b1d5b', '/book/']) {
+    const head = await worker.fetch(request(path, { method: 'HEAD' }));
+    assert.equal(head.status, 200);
+    assert.match(head.headers.get('content-type'), /^text\/html/);
+    assert.equal(await head.text(), '');
+    const post = await worker.fetch(request(path, { method: 'POST', body: '{}' }));
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD');
+  }
 });

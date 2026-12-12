@@ -11,8 +11,10 @@ export const sourcesClient = String.raw`
   const TARGETS = [1, 100, 200];
   const $ = (id) => document.getElementById(id);
   const state = { sources: [], removedBuiltin: [], builtin: [], importMode: 'url', fileText: '', search: { query: '', page: 1, sourceId: '', books: [] }, activeBook: null, readerIndex: 0, readerChapter: null, checking: false, checkContext: null, tasks: new Map(), font: 19, night: false };
-  const requestedGenre = new URLSearchParams(location.search).get('genre');
-  let initialDiscovery = DISCOVERY_GENRES.includes(requestedGenre) ? requestedGenre : location.pathname === '/' ? '修仙' : '';
+  const pageParams = new URLSearchParams(location.search);
+  const isBookPage = location.pathname === '/book' || location.pathname === '/book/';
+  const requestedGenre = pageParams.get('genre');
+  let initialDiscovery = isBookPage ? '' : DISCOVERY_GENRES.includes(requestedGenre) ? requestedGenre : location.pathname === '/' ? '修仙' : '';
   let toastTimer;
   const template = {
     schemaVersion: 1, name: '我的 JSON 书源', type: 'json', baseUrl: 'https://books.your-domain.com',
@@ -32,6 +34,20 @@ export const sourcesClient = String.raw`
     node.type = 'button';
     if (action) node.addEventListener('click', action);
     return node;
+  }
+  function bookPageHref(source, bookUrl) {
+    if (!source || !source._key || !safeLink(bookUrl)) return '';
+    const url = new URL('/book', location.origin);
+    url.searchParams.set('source', source._key);
+    url.searchParams.set('url', bookUrl);
+    return url.pathname + url.search;
+  }
+  function bookLink(source, bookUrl, label, className) {
+    const link = el('a', className, label);
+    const href = source && source._enabled && isSupported(source) && bookPageHref(source, bookUrl);
+    if (href) { link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.setAttribute('aria-label', label + '（新标签页打开）'); }
+    else { link.setAttribute('aria-disabled', 'true'); link.tabIndex = -1; }
+    return link;
   }
   function toast(text) {
     $('toast').textContent = text;
@@ -276,16 +292,7 @@ export const sourcesClient = String.raw`
       search.disabled = check.disabled = !source._enabled || !compatible;
       actions.append(search, check);
       if (compatible && safeLink(source.exampleBookUrl)) {
-        const example = button('打开示例作品', '', () => {
-          initialDiscovery = '';
-          clearSearchResults();
-          $('search-source').value = source._key;
-          switchTab('search');
-          updateDiscoveryState();
-          openBook(source, source.exampleBookUrl);
-        });
-        example.disabled = !source._enabled;
-        actions.append(example);
+        actions.append(bookLink(source, source.exampleBookUrl, '打开示例作品 ↗', 'text-button'));
       }
       if (safeLink(source.sourceUrl)) {
         const origin = el('a', 'text-button', '书源出处' + (source.license ? ' · ' + source.license : ''));
@@ -463,12 +470,14 @@ export const sourcesClient = String.raw`
       const title = String(book.title || '未命名作品');
       const cover = el('div', 'result-cover', Array.from(title.replace(/\s/g, ''))[0] || '书');
       cover.setAttribute('aria-hidden', 'true');
-      card.append(cover, el('h3', 'result-title', title), el('p', 'result-author', book.author || '作者未提供'), el('p', 'result-description', book.description || '暂无作品简介。'));
-      const actions = el('div', 'result-actions');
       const url = book.bookUrl || book.url;
-      const open = button('查看作品 ↗', 'text-button', () => openBook(source, url));
+      const heading = el('h3', 'result-title');
+      heading.append(bookLink(source, url, title, 'book-title-link'));
+      card.append(cover, heading, el('p', 'result-author', book.author || '作者未提供'), el('p', 'result-description', book.description || '暂无作品简介。'));
+      const actions = el('div', 'result-actions');
+      const open = bookLink(source, url, '查看作品 ↗', 'text-button');
       const check = button('检测此作品', 'text-button', () => prepareCheck(source, url, true));
-      open.disabled = check.disabled = !url;
+      check.disabled = !url;
       actions.append(open, check); card.append(actions); results.append(card);
     });
   }
@@ -490,6 +499,7 @@ export const sourcesClient = String.raw`
       if (!isCurrent('book', controller)) return;
       if (!data.book || typeof data.book !== 'object') throw new Error('网站未提供有效的作品信息。');
       state.activeBook = { source, book: data.book, bookUrl: data.book.bookUrl || bookUrl };
+      if (isBookPage) { document.title = (data.book.title || '作品阅读') + ' · 慢读'; $('book-page-directory').disabled = false; }
       renderBook();
       status('search-status', '已读取作品与目录。');
       $('book-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -509,7 +519,7 @@ export const sourcesClient = String.raw`
     const actions = el('div', 'book-actions');
     const start = button('从第一章读起 ↗', 'button button-primary', () => openChapter(0)); start.disabled = !chapters.length;
     actions.append(start, button('检测此作品', 'button button-secondary', () => prepareCheck(active.source, active.bookUrl, true)));
-    if (safeLink(book.seriesUrl) && book.seriesUrl !== active.bookUrl) actions.append(button('打开所属系列', 'button button-secondary', () => openBook(active.source, book.seriesUrl)));
+    if (safeLink(book.seriesUrl) && book.seriesUrl !== active.bookUrl) actions.append(bookLink(active.source, book.seriesUrl, '打开所属系列 ↗', 'button button-secondary'));
     const safe = safeLink(active.bookUrl);
     if (safe) { const anchor = el('a', 'external-link', '查看原网站 ↗'); anchor.href = safe; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer'; actions.append(anchor); }
     overview.append(actions); container.append(overview);
@@ -584,6 +594,7 @@ export const sourcesClient = String.raw`
   }
   function backToDirectory() {
     abortTask('chapter');
+    switchTab('search');
     $('reader').hidden = true;
     $('book-detail').hidden = false;
     $('book-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -759,7 +770,16 @@ export const sourcesClient = String.raw`
   $('source-template').textContent = JSON.stringify(template, null, 2);
   $('copy-template').addEventListener('click', async () => { try { await navigator.clipboard.writeText(JSON.stringify(template, null, 2)); toast('自定义 JSON 模板已复制'); } catch (_) { toast('无法自动复制，可以选中模板手动复制。'); } });
   $('search-form').addEventListener('submit', (event) => { event.preventDefault(); searchBooks(1); });
-  $('direct-book-form').addEventListener('submit', (event) => { event.preventDefault(); try { openBook(activeSource('search-source'), $('direct-book-url').value.trim()); } catch (error) { status('search-status', errorText(error), 'error'); } });
+  $('direct-book-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    try {
+      const source = activeSource('search-source');
+      const href = bookPageHref(source, $('direct-book-url').value.trim());
+      if (!href) throw new Error('请填写有效的 HTTP 或 HTTPS 作品链接。');
+      const link = bookLink(source, $('direct-book-url').value.trim(), '打开作品', '');
+      document.body.append(link); link.click(); link.remove();
+    } catch (error) { status('search-status', errorText(error), 'error'); }
+  });
   $('search-prev').addEventListener('click', () => searchBooks(Math.max(1, state.search.page - 1)));
   $('search-next').addEventListener('click', () => searchBooks(state.search.page + 1));
   $('search-source').addEventListener('change', () => { initialDiscovery = ''; clearSearchResults(); status('search-status', ''); updateDiscoveryState(); });
@@ -768,6 +788,7 @@ export const sourcesClient = String.raw`
   $('reader-next').addEventListener('click', () => openChapter(state.readerIndex + 1));
   $('reader-directory').addEventListener('click', backToDirectory);
   $('back-to-book').addEventListener('click', backToDirectory);
+  $('book-page-directory').addEventListener('click', backToDirectory);
   $('font-smaller').addEventListener('click', () => { state.font = Math.max(15, state.font - 1); applyReaderPrefs(); });
   $('font-larger').addEventListener('click', () => { state.font = Math.min(28, state.font + 1); applyReaderPrefs(); });
   $('reader-theme').addEventListener('click', () => { state.night = !state.night; applyReaderPrefs(); });
@@ -777,9 +798,15 @@ export const sourcesClient = String.raw`
   loadSaved();
   renderSources();
   $('search-results').append(emptyState('下一段故事，从一个关键词开始。', '选择书源，输入书名、作者或关键词。也可以直接打开作品链接。'));
-  $('nav-discover').toggleAttribute('aria-current', location.pathname === '/');
-  $('nav-manage').toggleAttribute('aria-current', location.pathname !== '/');
-  (location.pathname === '/' ? $('nav-discover') : $('nav-manage')).setAttribute('aria-current', 'page');
+  $('nav-discover').removeAttribute('aria-current');
+  $('nav-manage').removeAttribute('aria-current');
+  if (!isBookPage) (location.pathname === '/' ? $('nav-discover') : $('nav-manage')).setAttribute('aria-current', 'page');
+  if (isBookPage) {
+    switchTab('search');
+    $('panel-search').removeAttribute('role');
+    $('panel-search').removeAttribute('aria-labelledby');
+    status('search-status', '正在打开作品目录…', 'loading');
+  }
   if (initialDiscovery) {
     switchTab('search');
     $('search-query').value = initialDiscovery;
@@ -787,6 +814,16 @@ export const sourcesClient = String.raw`
   }
   loadBuiltin(false).then(() => {
     document.querySelectorAll('[data-discover-genre]').forEach((node) => { node.disabled = false; });
+    if (isBookPage) {
+      const source = getSource(pageParams.get('source'));
+      const bookUrl = pageParams.get('url');
+      if (!safeLink(bookUrl)) { status('search-status', '作品链接不完整或无效。请返回找书页面重新打开作品。', 'error'); return; }
+      if (!source) { status('search-status', '此设备没有该书源。请前往书源管理导入或恢复书源，再重新打开作品。', 'error'); return; }
+      if (!source._enabled || !isSupported(source)) { status('search-status', '此书源已停用或暂不兼容。请前往书源管理启用可用书源，再重新打开作品。', 'error'); return; }
+      $('search-source').value = source._key;
+      openBook(source, bookUrl);
+      return;
+    }
     if (initialDiscovery) discoverGenre(initialDiscovery);
   });
 })();

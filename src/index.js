@@ -1,5 +1,5 @@
 import { handleSourceApi } from './sources.js';
-import { sourcesHtml } from './sources-page.js';
+import { sourcesHtml, bookHtml } from './sources-page.js';
 import { sourcesClient } from './sources-client.js';
 import { sourcesCss } from './sources-style.js';
 
@@ -111,13 +111,14 @@ export default {
       '/sources.css': [sourcesCss, 'text/css; charset=utf-8'],
       '/sources-client.js': [sourcesClient, 'text/javascript; charset=utf-8'],
     };
-    const sourcePage = url.pathname === '/' || url.pathname === '/sources' || url.pathname === '/sources/';
+    const bookPage = url.pathname === '/book' || url.pathname === '/book/';
+    const sourcePage = bookPage || url.pathname === '/' || url.pathname === '/sources' || url.pathname === '/sources/';
     if (!sourcePage && !assets[url.pathname] && !['/demo', '/demo/'].includes(url.pathname)) {
       return new Response(request.method === 'HEAD' ? null : '页面不存在。', {
         status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' },
       });
     }
-    const [body, contentType] = assets[url.pathname] || [sourcePage ? sourcesHtml : html, 'text/html; charset=utf-8'];
+    const [body, contentType] = assets[url.pathname] || [bookPage ? bookHtml : sourcePage ? sourcesHtml : html, 'text/html; charset=utf-8'];
     return new Response(request.method === 'HEAD' ? null : body, {
       headers: {
         "content-type": contentType,
