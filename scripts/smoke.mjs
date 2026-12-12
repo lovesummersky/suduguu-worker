@@ -45,6 +45,18 @@ const checks = [
     check(report.passed && report.results.length === 3, 'Complete chapters 1,100,200 must pass after same-chapter pagination: ' + JSON.stringify(report.results?.map(item => ({ target: item.chapterNumber, status: item.status, error: item.error }))));
     return { discovery: result.discovery, title: report.book.title, totalChapters: report.book.totalChapters, results: report.results.map(item => ({ target: item.chapterNumber, status: item.status, wordCount: item.validation?.wordCount })) };
   }],
+  ['complete paginated website directory', async () => {
+    const report = await post('check', { source: 'sudugu520', bookUrl: 'https://www.sudugu520.com/5/' });
+    check(report.book.title === '玄鉴仙族' && report.book.totalChapters > 999, 'Expected all directory pages from the reported work');
+    check(report.book.chapters.length === report.book.totalChapters, 'Directory count must include every fetched page');
+    check(new Set(report.book.chapters.map(chapter => chapter.url)).size === report.book.totalChapters, 'Directory must not duplicate chapters');
+    check(report.book.chapters.every((chapter, index) => chapter.index === index + 1), 'Chapter positions must remain consecutive across pages');
+    check(report.passed && report.results.length === 3, 'Paginated directory must support the original chapter targets: ' + JSON.stringify(report.results?.map(item => ({ target: item.chapterNumber, status: item.status, error: item.error }))));
+    const nextDirectoryChapter = report.book.chapters[999];
+    const { chapter } = await post('chapter', { source: 'sudugu520', chapterUrl: nextDirectoryChapter.url });
+    check(chapter.validation.passed, 'A chapter from the second directory page must contain readable prose');
+    return { title: report.book.title, totalChapters: report.book.totalChapters, results: report.results.map(item => ({ target: item.chapterNumber, status: item.status, wordCount: item.validation?.wordCount })), secondPageChapter: { title: chapter.title, wordCount: chapter.wordCount } };
+  }],
   ['modern fantasy and xianxia', async () => {
     const response = await fetch(`${origin}/api/sources/builtin`);
     const { sources } = await response.json();

@@ -4,6 +4,7 @@ import { parseHTML } from 'linkedom/worker';
 const MAX_NODES = 45_000;
 const MAX_CHAPTERS = 10_000;
 const MAX_PAGES = 12;
+const MAX_TOC_PAGES = 12;
 const BOOK_TITLES = ['meta[property="og:novel:book_name"]', 'meta[property="og:book:book_name"]', '.itemtxt h1 a', '#info h1', '.book-info h1', '.bookinfo h1', 'h1 a', 'h1'];
 const AUTHORS = ['meta[property="og:novel:author"]', 'meta[name="author"]', '.itemtxt p a', '#info p', '.author'];
 const DESCRIPTIONS = ['.des', '#intro', '.intro', '.book-intro', '.description', 'meta[property="og:description"]', 'meta[name="description"]'];
@@ -86,7 +87,7 @@ export function normalizeHtmlSource(raw, helpers) {
   source.compatibility = {
     supported: true, mode: 'declarative-html', searchSupported: Boolean(source.search), issues: [],
     limitations: ['仅读取同源公开 HTTPS HTML 和 GET 搜索；不执行远程脚本、登录或 Cookie 规则。',
-      '目录需在一页完整提供；支持最多 12 页、链接与标题一致的单章分页，取不全时直接报错。', NOTICE],
+      '支持可核验页码与作品身份的 p-N.html 目录分页，最多 12 页、10000 项；单章分页最多 12 页，取不全时直接报错。', NOTICE],
   };
   if (!source.search) source.compatibility.limitations.unshift('未识别可验证的 GET 搜索，可直接填写作品链接打开。');
   if (typeof raw.enabled === 'boolean') source.enabled = raw.enabled;
@@ -102,7 +103,7 @@ export function getSuduguSource() {
     book: { title: '.itemtxt h1 a', author: '.itemtxt p a', description: '.des', cover: '.item img', chapters: '#list a' },
     chapter: { title: '.submenu h1', content: '.con', nextPage: '.prenext a' },
     compatibility: { supported: true, mode: 'declarative-html', searchSupported: true, issues: [],
-      limitations: ['公开网页与 GET 搜索适配；不执行网站脚本。', '单章分页合并后再计算有效字数，最多 12 页。', NOTICE] },
+      limitations: ['公开网页与 GET 搜索适配；不执行网站脚本。', '目录分页完整合并，最多 12 页、10000 项；单章分页合并后再计算有效字数，最多 12 页。', NOTICE] },
   };
 }
 
@@ -170,12 +171,66 @@ function directoryPagination(document, chapters) {
     [...context.querySelectorAll('select')].some(node => node.querySelectorAll('option').length > 1);
 }
 
+function tocIdentity(input) {
+  const url = new URL(input);
+  const match = url.pathname.match(/^(.*\/)p-([1-9]\d*)\.html$/);
+  if (match) return { path: match[1], page: Number(match[2]), search: url.search };
+  return url.pathname.endsWith('/') ? { path: url.pathname, page: 1, search: url.search } : null;
+}
+
+function tocPageUrl(firstUrl, page) {
+  const url = new URL(firstUrl);
+  if (page > 1) url.pathname += `p-${page}.html`;
+  return url.href;
+}
+
+function tocPagination(document, url, source, helpers) {
+  const controls = [...new Set(document.querySelectorAll('#pages select,.pages select'))]
+    .filter(select => select.querySelectorAll('option').length > 1);
+  if (!controls.length) {
+    if (directoryPagination(document, [...document.querySelectorAll(source.book.chapters)])) {
+      fail(helpers, 'PAGINATED_TOC', '目录存在分页，但页码或翻页规则无法核验；未截断、补造或重排章节。');
+    }
+    return null;
+  }
+  if (controls.length !== 1) fail(helpers, 'PAGINATED_TOC', '目录存在多个分页控件，无法确认完整目录。');
+  const select = controls[0], options = [...select.querySelectorAll('option')];
+  if (options.length > MAX_TOC_PAGES) fail(helpers, 'TOC_PAGE_LIMIT', '目录超过 12 页，未返回部分目录。');
+  const selected = options.filter(option => option.hasAttribute('selected'));
+  if (selected.length !== 1 || !options.every((option, index) => linkLabel(option) === `第${index + 1}页`)) {
+    fail(helpers, 'PAGINATED_TOC', '目录存在分页，但连续页码或当前选中页无法核验。');
+  }
+  const number = options.indexOf(selected[0]) + 1, identity = tocIdentity(url);
+  if (!identity || number !== identity.page || (number === 1 && new URL(url).pathname !== identity.path)) {
+    fail(helpers, 'INCOMPLETE_TOC', '目录当前页与网页地址不一致，无法确认完整目录。');
+  }
+  const firstUrl = new URL(url);
+  firstUrl.pathname = identity.path;
+  const container = select.closest('#pages,.pages');
+  const navigation = (label, expected) => {
+    const links = [...container.querySelectorAll('a[href]')].filter(anchor => label.test(linkLabel(anchor)));
+    if (!expected) {
+      if (links.length) fail(helpers, 'INCOMPLETE_TOC', '目录首页或末页的翻页链接与页码矛盾。');
+      return '';
+    }
+    if (!links.length) fail(helpers, 'INCOMPLETE_TOC', '目录缺少连续翻页链接，未返回部分目录。');
+    for (const link of links) {
+      if (sameUrl(link.getAttribute('href'), url, source.baseUrl, helpers, '目录翻页链接') !== expected) {
+        fail(helpers, 'INCOMPLETE_TOC', '目录翻页链接跳页、循环或指向其他作品，未返回部分目录。');
+      }
+    }
+    return expected;
+  };
+  navigation(/^(?:上一页|上页|上一頁)$/i, number > 1 ? tocPageUrl(firstUrl.href, number - 1) : '');
+  const next = navigation(/^(?:下一页|下页|下页目录|下一頁)$/i, number < options.length ? tocPageUrl(firstUrl.href, number + 1) : '');
+  return { number, total: options.length, firstUrl: firstUrl.href, next };
+}
+
 function parseBook(document, url, source, helpers) {
   const title = field(document, source.book.title, helpers, 300);
   if (!title) fail(helpers, 'UNRECOGNIZED_BOOK', '作品页没有匹配到书名，请重新识别网站。');
   const anchors = [...document.querySelectorAll(source.book.chapters)];
   if (!anchors.length || anchors.length > MAX_CHAPTERS) fail(helpers, anchors.length > MAX_CHAPTERS ? 'TOO_MANY_CHAPTERS' : 'UNRECOGNIZED_TOC', '未找到完整目录，或目录超过 10000 项。');
-  if (directoryPagination(document, anchors)) fail(helpers, 'PAGINATED_TOC', '目录存在分页，当前通用接口无法确认原目录完整性；未截断、补造或重排章节。');
   const seen = new Set();
   const chapters = anchors.map((anchor, index) => {
     const chapterTitle = nodeText(anchor, helpers, 300);
@@ -192,10 +247,57 @@ function parseBook(document, url, source, helpers) {
   };
 }
 
+async function completeBook(firstPage, requestedUrl, source, helpers, options) {
+  const requested = sameUrl(requestedUrl, source.baseUrl, source.baseUrl, helpers, '作品链接');
+  const identity = tocIdentity(requested);
+  if (identity?.page > 1) fail(helpers, 'INCOMPLETE_TOC', '请提供作品首页网址；从中间目录页读取会遗漏前面的章节。');
+  const book = parseBook(firstPage.document, firstPage.url, source, helpers);
+  let state = tocPagination(firstPage.document, firstPage.url, source, helpers);
+  if (!state) {
+    if (tocIdentity(firstPage.url)?.page > 1) fail(helpers, 'INCOMPLETE_TOC', '目录位于中间页，无法确认完整目录。');
+    return { ...book, tocPageCount: 1 };
+  }
+  if (state.number !== 1 || firstPage.url !== requested || state.firstUrl !== firstPage.url) {
+    fail(helpers, 'INCOMPLETE_TOC', '作品首页发生跨作品或跳页重定向，未返回部分目录。');
+  }
+  const total = state.total, seen = new Set(), chapters = [];
+  const append = entries => {
+    for (const entry of entries) {
+      const target = tocIdentity(entry.url);
+      if (seen.has(entry.url) || (target && target.path === identity?.path && target.search === identity.search)) {
+        fail(helpers, 'INVALID_TOC', '目录包含跨页重复章节或目录翻页链接，无法确认原始顺序。');
+      }
+      if (chapters.length >= MAX_CHAPTERS) fail(helpers, 'TOO_MANY_CHAPTERS', '完整目录超过 10000 项，未返回部分目录。');
+      seen.add(entry.url);
+      chapters.push({ ...entry, index: chapters.length + 1 });
+    }
+  };
+  append(book.chapters);
+  let pages = 1;
+  while (state.next) {
+    if (pages >= MAX_TOC_PAGES) fail(helpers, 'TOC_PAGE_LIMIT', '目录超过 12 页，未返回部分目录。');
+    const next = state.next;
+    const page = await pageAt(next, source, helpers, options);
+    if (page.url !== next) fail(helpers, 'INCOMPLETE_TOC', '目录翻页发生跳页或跨作品重定向，未返回部分目录。');
+    const nextState = tocPagination(page.document, page.url, source, helpers);
+    if (!nextState || nextState.number !== pages + 1 || nextState.total !== total || nextState.firstUrl !== firstPage.url) {
+      fail(helpers, 'INCOMPLETE_TOC', '目录分页数量或页码发生变化，未返回部分目录。');
+    }
+    const part = parseBook(page.document, page.url, source, helpers);
+    if (part.title !== book.title || part.author !== book.author) fail(helpers, 'BOOK_IDENTITY_MISMATCH', '目录分页的书名或作者不一致，未合并其他作品。');
+    append(part.chapters);
+    pages++;
+    state = nextState;
+  }
+  if (pages !== total) fail(helpers, 'INCOMPLETE_TOC', '目录未读取至声明的末页，未返回部分目录。');
+  return { ...book, chapters, totalChapters: chapters.length, tocPageCount: pages,
+    notice: `已按原目录顺序合并 ${pages} 页。${NOTICE}` };
+}
+
 export async function getHtmlBook(raw, input, helpers, options = {}) {
   const source = normalizeHtmlSource(raw, helpers);
   const page = await pageAt(input, source, helpers, options);
-  return { book: parseBook(page.document, page.url, source, helpers) };
+  return { book: await completeBook(page, input, source, helpers, options) };
 }
 
 function pageIdentity(input) {
@@ -415,7 +517,7 @@ export async function discoverHtmlSource(payload, helpers, options = {}) {
         schemaVersion: 1, name: siteName, type: 'html', baseUrl: origin, sampleBookUrl: bookPage.url,
         search: null, book: bookRules, chapter: { title: 'h1', content: '#content' },
       };
-      const book = parseBook(bookPage.document, bookPage.url, raw, helpers);
+      const book = await completeBook(bookPage, candidate, raw, localHelpers, bounded);
       const chapterPage = await pageAt(book.chapters[0].url, shell, localHelpers, bounded);
       const content = inferContent(chapterPage.document, helpers);
       const title = firstRule(chapterPage.document, CHAPTER_TITLES, helpers);
@@ -440,7 +542,7 @@ export async function discoverHtmlSource(payload, helpers, options = {}) {
       candidateError.details = { ...candidateError.details, candidates: failures };
       throw candidateError;
     }
-    fail(helpers, 'UNRECOGNIZED_SITE', '没有找到可识别的作品与完整章节目录。可改填具体作品详情页；动态渲染或分页目录暂需专用适配。');
+    fail(helpers, 'UNRECOGNIZED_SITE', '没有找到可识别的作品与完整章节目录。可改填具体作品首页；动态渲染或无法核验的分页目录暂需专用适配。');
   }
   const { bookPage, raw, book, chapter } = verified;
   let { source } = verified;
@@ -480,7 +582,7 @@ export async function discoverHtmlSource(payload, helpers, options = {}) {
   warnings.push('仅验证样例作品目录和首章；第 1、100、200 项检测需单独运行。');
   return { sources: [source], discovery: {
     status: searchVerified ? 'ready' : 'partial', sampleBookTitle: book.title, sampleBookUrl: book.bookUrl,
-    chapterCount: book.chapters.length, firstChapterWordCount: chapter.wordCount, firstChapterPageCount: chapter.pageCount,
+    chapterCount: book.chapters.length, tocPageCount: book.tocPageCount, firstChapterWordCount: chapter.wordCount, firstChapterPageCount: chapter.pageCount,
     searchVerified, warnings, summary: searchVerified ? '已验证作品搜索、目录和样例首章。' : '已验证目录和样例首章，可直接填写作品链接阅读。',
   } };
 }

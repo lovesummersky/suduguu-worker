@@ -19,6 +19,15 @@ const title = '第一章 远行';
 const bookHtml = (extra = '') => page('合成作品', `<h1>合成作品</h1><p class="author">作者：山风</p><div class="des">作品简介</div>
   <div id="list"><a href="1.html">${title}</a><a href="2.html">上架感言</a><a href="3.html">第二章 入山</a></div>${extra}`);
 const chapterHtml = (body = prose, extra = '', chapterTitle = title) => page(chapterTitle, `<h1>${chapterTitle}</h1><div id="content"><p>${body}</p><script>globalThis.executed = true</script><style>.evil{}</style></div>${extra}`);
+const tocUrl = number => number === 1 ? BOOK : BOOK + `p-${number}.html`;
+function tocHtml(number, total, entries, { previous, next, selected = number, bookTitle = '合成作品', author = '山风' } = {}) {
+  const options = Array.from({ length: total }, (_, index) => `<option value="${index ? index + 1 : 'index-42'}"${index + 1 === selected ? ' selected="selected"' : ''}>第${index + 1}页</option>`).join('');
+  const before = previous === undefined ? number > 1 ? `<a href="${tocUrl(number - 1)}#dir">上一页</a>` : '<span>上一页</span>' : previous;
+  const after = next === undefined ? number < total ? `<a href="p-${number + 1}.html#dir">下一页</a>` : '<span>下一页</span>' : next;
+  const anchors = entries.map(([url, label]) => `<a href="${url}">${label}</a>`).join('');
+  return page(bookTitle, `<h1>${bookTitle}</h1><p class="author">作者：${author}</p><div id="list">${anchors}</div><div id="pages" class="pages">${before}<select id="pageSelect" onchange="neverExecute()">${options}</select>${after}</div>`);
+}
+const tocEntries = (start, count) => Array.from({ length: count }, (_, index) => [`${start + index}.html`, `第${start + index}章 修行`]);
 
 function helpersFor(map, requested = []) {
   return {
@@ -291,6 +300,111 @@ test('HTML directory never drops special entries, follows external links or sile
   await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
     [BOOK]: bookHtml().replace('href="2.html"', 'href="1.html"'),
   })), error => error.code === 'INVALID_TOC');
+});
+
+test('complete directory pagination merges all 1758 entries in original order including special entries', async () => {
+  const first = tocEntries(1, 999), second = tocEntries(1000, 759), requested = [];
+  first[62][1] = '上架感言';
+  second[2][1] = '中奖编号';
+  const { book } = await getHtmlBook(source(), BOOK, helpersFor({
+    [BOOK]: tocHtml(1, 2, first),
+    [tocUrl(2)]: tocHtml(2, 2, second),
+  }, requested));
+  assert.equal(book.totalChapters, 1758);
+  assert.equal(book.tocPageCount, 2);
+  assert.deepEqual(book.chapters.map(chapter => chapter.index), Array.from({ length: 1758 }, (_, index) => index + 1));
+  assert.equal(book.chapters[62].title, '上架感言');
+  assert.equal(book.chapters[1001].title, '中奖编号');
+  assert.equal(book.chapters[999].url, BOOK + '1000.html');
+  assert.equal(book.chapters.at(-1).url, BOOK + '1758.html');
+  assert.deepEqual(requested, [BOOK, tocUrl(2)]);
+});
+
+test('discovery uses the same complete directory loader and caches its initial work page', async () => {
+  const map = discoveryMap(), requested = [];
+  map[BOOK] = tocHtml(1, 2, [['1.html', title], ['2.html', '上架感言']]);
+  map[tocUrl(2)] = tocHtml(2, 2, [['3.html', '第二章 入山']]);
+  const result = await discoverHtmlSource({ url: ORIGIN + '/' }, helpersFor(map, requested));
+  assert.equal(result.discovery.status, 'ready');
+  assert.equal(result.discovery.chapterCount, 3);
+  assert.equal(result.discovery.tocPageCount, 2);
+  assert.equal(requested.filter(url => url === BOOK).length, 1);
+  assert.equal(requested.filter(url => url === tocUrl(2)).length, 1);
+  assert.equal(result.sources[0].sampleBookUrl, BOOK);
+});
+
+test('a middle directory page is never mistaken for a complete first page', async () => {
+  const requested = [];
+  await assert.rejects(() => getHtmlBook(source(), tocUrl(2), helpersFor({
+    [tocUrl(2)]: tocHtml(2, 2, tocEntries(4, 2)),
+  }, requested)), error => error.code === 'INCOMPLETE_TOC' && error.message.includes('作品首页'));
+  assert.deepEqual(requested, [tocUrl(2)]);
+});
+
+test('directory pagination rejects jump, loop, cross-book and cross-origin navigation before fetching it', async () => {
+  for (const [href, code] of [
+    ['p-3.html', 'INCOMPLETE_TOC'], ['p-1.html', 'INCOMPLETE_TOC'], [BOOK, 'INCOMPLETE_TOC'],
+    [ORIGIN + '/book/43/p-2.html', 'INCOMPLETE_TOC'], ['https://evil.readers.org/book/42/p-2.html', 'UNSAFE_URL'],
+  ]) {
+    const requested = [];
+    await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
+      [BOOK]: tocHtml(1, 2, tocEntries(1, 3), { next: `<a href="${href}">下一页</a>` }),
+    }, requested)), error => error.code === code);
+    assert.deepEqual(requested, [BOOK]);
+  }
+});
+
+test('directory page metadata, selected page, previous link and terminal link must agree', async () => {
+  const first = tocHtml(1, 2, tocEntries(1, 3));
+  const cases = [
+    [tocHtml(2, 2, tocEntries(4, 2), { selected: 1 }), 'INCOMPLETE_TOC'],
+    [tocHtml(2, 3, tocEntries(4, 2)), 'INCOMPLETE_TOC'],
+    [tocHtml(2, 2, tocEntries(4, 2), { previous: '<span>上一页</span>' }), 'INCOMPLETE_TOC'],
+    [tocHtml(2, 2, tocEntries(4, 2), { previous: '<a href="/book/43/">上一页</a>' }), 'INCOMPLETE_TOC'],
+    [tocHtml(2, 2, tocEntries(4, 2), { next: '<a href="p-3.html">下一页</a>' }), 'INCOMPLETE_TOC'],
+    [tocHtml(2, 2, tocEntries(4, 2), { bookTitle: '另一本作品' }), 'BOOK_IDENTITY_MISMATCH'],
+    [tocHtml(2, 2, tocEntries(4, 2), { author: '另一位作者' }), 'BOOK_IDENTITY_MISMATCH'],
+    [tocHtml(2, 2, tocEntries(4, 2)).replace('第2页', '第3页'), 'PAGINATED_TOC'],
+    [bookHtml(), 'INCOMPLETE_TOC'],
+  ];
+  for (const [html, code] of cases) {
+    await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({ [BOOK]: first, [tocUrl(2)]: html })), error => error.code === code);
+  }
+});
+
+test('missing directory pages, redirects and repeated chapter links never return partial success', async () => {
+  const first = tocHtml(1, 2, tocEntries(1, 3));
+  await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({ [BOOK]: first })), error => error.code === 'NOT_FOUND');
+  await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
+    [BOOK]: tocHtml(1, 2, tocEntries(1, 3), { next: '<span>下一页</span>' }),
+  })), error => error.code === 'INCOMPLETE_TOC');
+  await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
+    [BOOK]: first, [tocUrl(2)]: tocHtml(2, 2, [['3.html', '重复章节']]),
+  })), error => error.code === 'INVALID_TOC');
+  for (const redirect of [tocUrl(3), ORIGIN + '/book/43/p-2.html', 'https://evil.readers.org/book/42/p-2.html']) {
+    await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
+      [BOOK]: first, [tocUrl(2)]: { text: tocHtml(2, 2, tocEntries(4, 2)), url: redirect },
+    })), error => ['INCOMPLETE_TOC', 'UNSAFE_URL'].includes(error.code));
+  }
+  await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
+    [BOOK]: { text: first, url: ORIGIN + '/book/43/' },
+  })), error => error.code === 'INCOMPLETE_TOC');
+});
+
+test('directory pagination enforces 12 pages and 10000 combined entries without truncating', async () => {
+  const map = {}, requested = [];
+  for (let number = 1; number <= 12; number++) map[tocUrl(number)] = tocHtml(number, 12, tocEntries(number, 1));
+  const { book } = await getHtmlBook(source(), BOOK, helpersFor(map, requested));
+  assert.equal(book.tocPageCount, 12);
+  assert.equal(book.totalChapters, 12);
+  assert.equal(requested.length, 12);
+  await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
+    [BOOK]: tocHtml(1, 13, tocEntries(1, 1)),
+  })), error => error.code === 'TOC_PAGE_LIMIT');
+  await assert.rejects(() => getHtmlBook(source(), BOOK, helpersFor({
+    [BOOK]: tocHtml(1, 2, tocEntries(1, 5001)),
+    [tocUrl(2)]: tocHtml(2, 2, tocEntries(5002, 5000)),
+  })), error => error.code === 'TOO_MANY_CHAPTERS');
 });
 
 test('a short or corrupt sample cannot produce an enabled book source', async () => {
