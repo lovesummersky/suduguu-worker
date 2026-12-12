@@ -109,6 +109,12 @@ curl https://suduguu-reader.summer-f86.workers.dev/api/sources/discover \
 
 网站识别只验证一个样例的目录和首章，**不等于第 1、100、200 项或全书已通过检测**；需要在作品页单独运行原有三章检测。
 
+网站识别、搜索、目录、正文和三章检测会自动识别上游访问验证：优先检查 `cf-mitigated: challenge`，并识别明确的验证页或登录页。错误码仍为 `ACCESS_RESTRICTED`，`error.details` 提供 `accessKind`（`challenge` 或 `restricted`）、`upstreamStatus`、`accessUrl`，确认 Cloudflare 验证时另有 `provider: "cloudflare"`。普通 403 只表示访问受限，不直接断定为人机验证。
+
+遇到限制后，页面提供“打开原站处理”和“重新检测”。勾选“返回本页后自动重试一次”后，需先点击原站链接，再离开并返回本页，才会自动重试当前操作一次；仍受限会停下来，需要再次主动操作。修改网址、书源、关键词、切换功能或关闭导入窗口会取消旧操作的返回重试。网页三章检测遇到访问限制即停止后续章节，未检查的章节仍不通过。程序不代解验证码、不传递 Cookie；在原站通过验证不保证 Worker 的服务器出口可以访问，69 书吧仍可能拒绝服务器请求。
+
+2026 年 12 月 12 日访问验证功能已部署，版本为 `115c9ef2-d311-46ae-ae4a-9c1bd5a3c598`。128 项自动测试及 Worker 打包检查通过，独立代码审查未发现阻塞问题。浏览器实测 69 书吧显示验证恢复面板，原站链接在新标签页打开；接口确认上游 HTTP 403 和 Cloudflare 验证，未将其保存为可用书源。9 项线上回归检查中 8 项通过；话本检查超时，单独重试后第 100、200 项通过，首章仍超时，因此本次话本三章检测未通过。
+
 ## 内置 Pixiv 书源
 
 来源：[DowneyRem/PixivSource](https://github.com/DowneyRem/PixivSource)，[原始 JSON](https://raw.githubusercontent.com/DowneyRem/PixivSource/main/pixiv.json)。初次进入书源书房时添加“🅿️ Pixiv 小说”“🅿️ Pixiv 小说备用”“🅿️ Pixiv 漫画”三个条目。

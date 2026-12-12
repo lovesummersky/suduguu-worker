@@ -159,6 +159,10 @@ async function safeFetch(input, options = {}, constraints = {}) {
         method: 'GET', redirect: 'manual', signal: controller.signal,
         headers: { accept: constraints.html ? 'text/html, application/xhtml+xml;q=0.9' : 'application/json, text/plain;q=0.9', ...(url.origin === PIXIV_ORIGIN ? { referer: `${PIXIV_ORIGIN}/novel/` } : {}) },
       });
+      if (response.headers.get('cf-mitigated')?.trim().toLowerCase() === 'challenge') {
+        response.body?.cancel().catch(() => {});
+        accessProblem(url.href, response.status, { accessKind: 'challenge', provider: 'cloudflare' });
+      }
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         response.body?.cancel().catch(() => {});
@@ -168,12 +172,18 @@ async function safeFetch(input, options = {}, constraints = {}) {
       }
       if (!response.ok) {
         response.body?.cancel().catch(() => {});
-        if ([401, 403].includes(response.status)) problem('ACCESS_RESTRICTED', `上游返回 ${response.status}，可能需要登录、通过访问验证或没有阅读权限。`, 502, { upstreamStatus: response.status });
+        if ([401, 403].includes(response.status)) accessProblem(url.href, response.status, { accessKind: 'restricted' });
         if (response.status === 404) problem('NOT_FOUND', '上游没有找到这本书或这一章（404）。', 404);
         if (response.status === 429) problem('RATE_LIMITED', '上游请求过于频繁（429），请稍后重试。', 502);
         problem('UPSTREAM_ERROR', `上游请求失败（${response.status}）。`, 502, { upstreamStatus: response.status });
       }
-      return { text: await readLimited(response, constraints.limit || RESPONSE_LIMIT), url: url.href, contentType: response.headers.get('content-type') || '' };
+      const text = await readLimited(response, constraints.limit || RESPONSE_LIMIT);
+      // Inspect actual HTML, not JSON strings that happen to quote markup from a novel.
+      if (/^[\s\uFEFF]*<(?:!doctype|html|head|body|title|form|div|main|script|section)\b/i.test(text)) {
+        const access = accessPageInfo(text);
+        if (access) accessProblem(url.href, response.status, access);
+      }
+      return { text, url: url.href, contentType: response.headers.get('content-type') || '', status: response.status };
     }
   } catch (error) {
     if (error instanceof SourceError) throw error;
@@ -186,10 +196,34 @@ async function safeFetch(input, options = {}, constraints = {}) {
   } finally { clearTimeout(timer); }
 }
 
-function looksLikeAccessPage(text) {
+function accessProblem(url, upstreamStatus, access) {
+  const challenge = access.accessKind === 'challenge';
+  problem('ACCESS_RESTRICTED', challenge
+    ? '上游返回人机或访问验证页面，请在原网站自行完成验证后再重新检测；浏览器验证不保证服务器可以访问。'
+    : `上游访问受限${upstreamStatus === 401 || upstreamStatus === 403 ? `（${upstreamStatus}）` : ''}，可能需要登录、验证或阅读权限。`,
+  502, { upstreamStatus, ...access, accessUrl: url });
+}
+
+function accessPageInfo(text) {
   const sample = text.slice(0, 50_000);
-  return /<title[^>]*>[^<]*(?:login|sign in|登录|ログイン|just a moment|access denied|captcha|验证|attention required)/i.test(sample) ||
-    /(?:cf-chl-|challenge-platform|g-recaptcha|hcaptcha|turnstile-wrapper|id=["']login-form)/i.test(sample);
+  if (/^[\s\uFEFF]*[\[{]/.test(sample)) return null;
+  const cloudflare = /<(?:script|iframe|form)\b[^>]*\b(?:src|action)\s*=\s*["']?[^\s"'>]*\/cdn-cgi\/challenge(?:-platform)?(?:\/|\?)/i.test(sample) ||
+    /<[^>]+\b(?:id|class)\s*=\s*["'][^"']*\bcf-chl-/i.test(sample);
+  const widget = /<[^>]+\b(?:id|class)\s*=\s*["'][^"']*\b(?:g-recaptcha|hcaptcha|h-captcha|turnstile-wrapper)\b/i.test(sample);
+  const title = (sample.match(/<title\b[^>]*>([^<]*)<\/title\s*>/i)?.[1] || '').trim();
+  const challengeTitle = /^(?:just a moment\b|attention required\b|captcha\b|verify you are human\b|security verification\b|人机验证|访问验证)/i.test(title);
+  if (cloudflare || widget || challengeTitle) return { accessKind: 'challenge', ...(cloudflare ? { provider: 'cloudflare' } : {}) };
+  if (/^(?:login\b|sign in\b|access denied\b|登录|ログイン)/i.test(title) || /<[^>]+\bid\s*=\s*["']login-form["']/i.test(sample)) return { accessKind: 'restricted' };
+  return null;
+}
+
+function looksLikeAccessPage(text) {
+  return !!accessPageInfo(text);
+}
+
+function rejectAccessPage(text, url, status = 200) {
+  const access = accessPageInfo(text);
+  if (access) accessProblem(url, status, access);
 }
 
 function looksLikeErrorPage(text) {
@@ -201,7 +235,6 @@ function looksLikeErrorPage(text) {
 
 async function remoteJson(url, options, constraints = {}) {
   const result = await safeFetch(url, options, constraints);
-  if (looksLikeAccessPage(result.text)) problem('ACCESS_RESTRICTED', '上游返回登录或访问验证页面，未将其作为小说正文。', 502);
   let data;
   try { data = JSON.parse(result.text); } catch { problem('UPSTREAM_FORMAT', '上游未返回预期的 JSON；可能是登录页、验证码或接口已变更。', 502); }
   return data;
@@ -382,8 +415,9 @@ function sourceFrom(value) {
 function openLibraryHelpers() {
   return {
     fetchText: async (url, options) => {
-      const { text } = await safeFetch(url, options, { origin: 'https://raw.githubusercontent.com' });
-      if (looksLikeAccessPage(text)) problem('ACCESS_RESTRICTED', 'GitHub 返回访问验证页面，无法读取作品。', 502);
+      const result = await safeFetch(url, options, { origin: 'https://raw.githubusercontent.com' });
+      const { text } = result;
+      rejectAccessPage(text, result.url, result.status);
       if (looksLikeErrorPage(text)) problem('INVALID_CONTENT', 'GitHub 返回完整网页或错误页面，未将其作为正文。', 502);
       return text;
     },
@@ -396,8 +430,9 @@ function huabenHelpers() {
     fetchText: async (url, options) => {
       const target = validatePublicUrl(url);
       if (!['https://www.ihuaben.com', 'https://cdncn.ihuaben.com'].includes(target.origin)) problem('UNSAFE_URL', '话本适配器只能访问其固定公开站点。');
-      const { text } = await safeFetch(target.href, options, { origin: target.origin });
-      if (looksLikeAccessPage(text)) problem('ACCESS_RESTRICTED', '话本返回登录或访问验证页面，无法读取作品。', 502);
+      const result = await safeFetch(target.href, options, { origin: target.origin });
+      const { text } = result;
+      rejectAccessPage(text, result.url, result.status);
       return text;
     },
     normalizeContent, validateChapterContent, SourceError,
@@ -407,8 +442,9 @@ function huabenHelpers() {
 function jiuxiaoHelpers() {
   return {
     fetchText: async (url, options) => {
-      const { text } = await safeFetch(url, options, { origin: 'https://jiuxiaozw.com' });
-      if (looksLikeAccessPage(text)) problem('ACCESS_RESTRICTED', '九霄返回登录或访问验证页面，无法读取作品。', 502);
+      const result = await safeFetch(url, options, { origin: 'https://jiuxiaozw.com' });
+      const { text } = result;
+      rejectAccessPage(text, result.url, result.status);
       if (looksLikeErrorPage(text)) problem('INVALID_CONTENT', '九霄返回完整网页或服务错误页面，未将其作为作品内容。', 502);
       return text;
     },
@@ -420,7 +456,7 @@ function htmlHelpers() {
   return {
     fetchPage: async (url, options, origin) => {
       const result = await safeFetch(url, options, { origin, html: true });
-      if (looksLikeAccessPage(result.text)) problem('ACCESS_RESTRICTED', '网站返回登录或访问验证页面，无法自动识别书源。', 502);
+      rejectAccessPage(result.text, result.url, result.status);
       if (/<title[^>]*>[^<]*(?:\b(?:401|403|404|429|500|502|503|504)\b|bad gateway|service unavailable|internal server error|not found|出错|错误)/i.test(result.text.slice(0, 50_000))) {
         problem('INVALID_CONTENT', '网站返回错误页面，未将其作为作品内容。', 502);
       }
@@ -690,7 +726,7 @@ export async function getChapter(sourceInput, chapterUrl, options = {}) {
   const data = await remoteJson(renderTemplate(source.chapter.url, { chapterUrl }, source), options, { origin: new URL(source.baseUrl).origin });
   const mapped = mapFields(data, source.chapter.fields);
   if (typeof mapped.content !== 'string') problem('RULE_MISMATCH', '正文路径没有匹配到字符串，请检查 chapter.fields.content。', 422);
-  if (looksLikeAccessPage(mapped.content)) problem('ACCESS_RESTRICTED', '正文规则选中了登录或访问验证页面，未将其作为正文。', 502);
+  rejectAccessPage(mapped.content, chapterUrl);
   if (looksLikeErrorPage(mapped.content)) problem('INVALID_CONTENT', '正文规则选中了完整网页或服务错误页面。请将 content 路径指向章节文本。', 422);
   const content = normalizeContent(mapped.content);
   const validation = validateChapterContent(content);

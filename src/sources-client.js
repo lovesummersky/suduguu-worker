@@ -16,6 +16,7 @@ export const sourcesClient = String.raw`
   const requestedGenre = pageParams.get('genre');
   let initialDiscovery = isBookPage ? '' : DISCOVERY_GENRES.includes(requestedGenre) ? requestedGenre : location.pathname === '/' ? '修仙' : '';
   let toastTimer;
+  const accessRecoveries = new Map();
   const template = {
     schemaVersion: 1, name: '我的 JSON 书源', type: 'json', baseUrl: 'https://books.your-domain.com',
     search: { url: '/api/search?q={{query}}&page={{page}}', items: 'data.books', fields: { title: 'title', author: 'author', bookUrl: 'url', description: 'description', coverUrl: 'cover' } },
@@ -60,6 +61,7 @@ export const sourcesClient = String.raw`
     $('global-notice').hidden = !text;
   }
   function status(id, text, kind) {
+    clearAccessRecovery(id);
     const node = $(id);
     node.textContent = text || '';
     node.className = 'request-status' + (kind ? ' ' + kind : '');
@@ -172,7 +174,71 @@ export const sourcesClient = String.raw`
     }
   }
   function errorText(error) { return (error && error.message || '请求失败，请重试。') + (error && error.code ? '（' + error.code + '）' : ''); }
+  function clearAccessRecovery(id) { accessRecoveries.delete(id); }
+  function invalidateAccessRecovery(id) {
+    const context = accessRecoveries.get(id);
+    if (context) context.panel.remove();
+    clearAccessRecovery(id);
+  }
+  function accessRecovery(id, error, fallbackUrl, retry, isValid) {
+    if (!error || error.code !== 'ACCESS_RESTRICTED') return;
+    clearAccessRecovery(id);
+    const panel = el('section', 'access-recovery');
+    panel.setAttribute('aria-label', '访问受限处理');
+    const challenge = error.details && error.details.accessKind === 'challenge';
+    panel.append(el('strong', '', challenge ? '检测到网站访问验证' : '原网站限制了这次访问'));
+    panel.append(el('p', '', '请在原网站完成验证或登录。原站允许浏览器访问后，本站仍需重新检查服务器能否读取；连续受限时可以直接在原站阅读。'));
+    const context = { panel, armed: false, left: false, retry, isValid };
+    const actions = el('div', 'access-actions');
+    let originalUrl = '';
+    try {
+      const fallback = new URL(fallbackUrl);
+      const candidate = new URL(error.details && error.details.accessUrl || fallbackUrl);
+      if (candidate.protocol === 'https:' && !candidate.username && !candidate.password && (!candidate.port || candidate.port === '443') && candidate.origin === fallback.origin) originalUrl = candidate.href;
+    } catch (_) {}
+    if (originalUrl) {
+      const original = el('a', 'button button-secondary access-original', '打开原站处理 ↗');
+      original.href = originalUrl; original.target = '_blank'; original.rel = 'noopener noreferrer';
+      original.addEventListener('click', () => { context.armed = true; context.left = false; });
+      actions.append(original);
+      const label = el('label', 'access-auto-label');
+      const checkbox = el('input', 'access-auto-retry'); checkbox.type = 'checkbox'; checkbox.checked = true;
+      label.append(checkbox, document.createTextNode('返回本页后自动重试一次'));
+      context.checkbox = checkbox;
+      panel.append(label);
+    }
+    const retryButton = button('重新检测', 'button button-secondary access-retry', () => resumeAccess(id, context));
+    actions.append(retryButton); panel.append(actions);
+    $(id).append(panel);
+    accessRecoveries.set(id, context);
+  }
+  function resumeAccess(id, context) {
+    if (accessRecoveries.get(id) !== context || !context.panel.isConnected) return;
+    clearAccessRecovery(id);
+    if (context.isValid && !context.isValid()) {
+      context.panel.replaceChildren(el('p', '', '操作内容已改变，请使用当前表单重新检测。'));
+      return;
+    }
+    context.panel.querySelectorAll('button,input').forEach((node) => { node.disabled = true; });
+    context.retry();
+  }
+  function markAccessAway() {
+    accessRecoveries.forEach((context) => { if (context.armed) context.left = true; });
+  }
+  function resumeAccessOnReturn() {
+    if (document.visibilityState === 'hidden') return;
+    accessRecoveries.forEach((context, id) => {
+      if (context.armed && context.left && context.checkbox && context.checkbox.checked) resumeAccess(id, context);
+    });
+  }
+  window.addEventListener('blur', markAccessAway);
+  window.addEventListener('focus', resumeAccessOnReturn);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') markAccessAway(); else resumeAccessOnReturn();
+  });
   function switchTab(name, focus) {
+    if (name !== 'search') { invalidateAccessRecovery('search-status'); invalidateAccessRecovery('reader-status'); }
+    if (name !== 'check') invalidateAccessRecovery('check-progress');
     document.querySelectorAll('[data-tab]').forEach((node) => {
       const selected = node.dataset.tab === name;
       node.classList.toggle('active', selected);
@@ -416,7 +482,7 @@ export const sourcesClient = String.raw`
     return '网页书源已保存。' + details.join('；') + '。这次验证仅覆盖样例目录与首章；请使用“检测”单独核验同一作品第 1、100、200 章，结果不代表全站或全书。' + (warnings.length ? ' ' + warnings.join(' ') : '');
   }
   async function importSources(event) {
-    event.preventDefault();
+    if (event) event.preventDefault();
     let payload;
     const websiteMode = state.importMode === 'website';
     try {
@@ -455,7 +521,13 @@ export const sourcesClient = String.raw`
       status('import-status', '');
       if (websiteMode) notice(discoveredSourceMessage(data));
       else if (unsupported) notice('本次有 ' + unsupported + ' 条书源暂不支持文字阅读，已保留配置并停用。你可以在书源卡片中查看原因。');
-    } catch (error) { if (error.name !== 'AbortError') status('import-status', errorText(error), 'error'); }
+    } catch (error) {
+      if (isCurrent('import', controller) && error.name !== 'AbortError') {
+        status('import-status', errorText(error), 'error');
+        const mode = websiteMode ? 'website' : state.importMode;
+        accessRecovery('import-status', error, payload.url, () => importSources(), () => isCurrent('import', controller) && $('import-dialog').open && state.importMode === mode && (mode === 'website' || mode === 'url') && safeLink($('import-' + mode).value.trim()) === safeLink(payload.url));
+      }
+    }
     finally { if (state.tasks.get('import') === controller) $('import-submit').disabled = false; }
   }
   async function searchBooks(page) {
@@ -493,6 +565,8 @@ export const sourcesClient = String.raw`
       if (isCurrent('search', controller) && error.name !== 'AbortError') {
         status('search-status', errorText(error), 'error');
         $('search-results').replaceChildren(emptyState('这一次，还没能连接上。', '网站限制、登录要求或网络波动都可能影响结果。可以稍后重试，或直接打开作品链接。'));
+        const requestedPage = state.search.page;
+        accessRecovery('search-status', error, source.baseUrl, () => searchBooks(requestedPage), () => isCurrent('search', controller) && !$('panel-search').hidden && $('search-source').value === source._key && $('search-query').value.trim() === query && getSource(source._key)?._enabled);
       }
     } finally { if (state.tasks.get('search') === controller) $('search-submit').disabled = false; }
   }
@@ -537,7 +611,13 @@ export const sourcesClient = String.raw`
       renderBook();
       status('search-status', '已读取作品与目录。');
       $('book-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } catch (error) { if (isCurrent('book', controller) && error.name !== 'AbortError') { $('book-detail').hidden = true; status('search-status', errorText(error), 'error'); } }
+    } catch (error) {
+      if (isCurrent('book', controller) && error.name !== 'AbortError') {
+        $('book-detail').hidden = true;
+        status('search-status', errorText(error), 'error');
+        accessRecovery('search-status', error, bookUrl, () => openBook(source, bookUrl), () => isCurrent('book', controller) && !$('panel-search').hidden && $('search-source').value === source._key && getSource(source._key)?._enabled);
+      }
+    }
   }
   function chaptersFor(book) { return Array.isArray(book.chapters) ? book.chapters : []; }
   function chapterNumber(chapter, position) { return Number(chapter.index || chapter.chapterNumber) || position + 1; }
@@ -624,7 +704,12 @@ export const sourcesClient = String.raw`
         const messages = issueMessages(validation.issues);
         status('reader-status', '本章未达到检测标准：' + (messages.join('；') || '正文未通过质量检查。'), 'error');
       } else status('reader-status', '');
-    } catch (error) { if (error.name !== 'AbortError') status('reader-status', errorText(error), 'error'); }
+    } catch (error) {
+      if (isCurrent('chapter', controller) && error.name !== 'AbortError') {
+        status('reader-status', errorText(error), 'error');
+        accessRecovery('reader-status', error, chapter.url || chapter.chapterUrl, () => openChapter(index), () => isCurrent('chapter', controller) && !$('reader').hidden && !$('panel-search').hidden && state.activeBook === active && state.readerIndex === index && getSource(active.source._key)?._enabled);
+      }
+    }
   }
   function backToDirectory() {
     abortTask('chapter');
@@ -648,6 +733,7 @@ export const sourcesClient = String.raw`
     return Array.isArray(issues) ? issues.map((issue) => typeof issue === 'string' ? issue : issue && issue.message || '').filter(Boolean) : [];
   }
   function renderCheckProgress(title, detail, completed, kind) {
+    clearAccessRecovery('check-progress');
     const node = $('check-progress'); node.hidden = false; node.className = 'check-progress' + (kind ? ' ' + kind : '');
     const track = el('div', 'progress-track');
     const fill = el('span'); fill.style.width = Math.max(0, Math.min(100, completed / 3 * 100)) + '%';
@@ -746,6 +832,7 @@ export const sourcesClient = String.raw`
         } catch (error) {
           if (error.name === 'AbortError') throw error;
           result.status = 'error'; result.message = errorText(error);
+          if (error.code === 'ACCESS_RESTRICTED') { renderCheckRow(result); throw error; }
         }
         renderCheckRow(result);
       }
@@ -762,8 +849,11 @@ export const sourcesClient = String.raw`
         const passed = results.filter((item) => item.status === 'passed').length;
         renderCheckProgress('检测已停止，结果未完成。', passed + ' / 3 章已通过；未完成的章节不能算作通过。', results.filter((item) => item.status !== 'cancelled').length, 'failed');
       } else {
-        results.filter((item) => item.status === 'pending').forEach((result) => { result.status = 'error'; result.message = '未能确认作品目录：' + errorText(error); renderCheckRow(result); });
-        renderCheckProgress('未能读取作品目录，检测未通过。', errorText(error), 0, 'failed');
+        const restricted = error.code === 'ACCESS_RESTRICTED';
+        results.filter((item) => ['pending', 'loading'].includes(item.status)).forEach((result) => { result.status = restricted ? 'cancelled' : 'error'; result.message = restricted ? '上游访问受限，已停止后续请求；本章尚未完成检测，不能算作通过。' : '未能确认作品目录：' + errorText(error); renderCheckRow(result); });
+        const passed = results.filter((item) => item.status === 'passed').length;
+        renderCheckProgress(restricted ? '访问受限，检测已停止。' : '未能读取作品目录，检测未通过。', errorText(error) + (restricted ? ' 已通过 ' + passed + ' / 3 章，未完成的章节不能算作通过。' : ''), passed, 'failed');
+        accessRecovery('check-progress', error, bookUrl, () => runCheck(), () => isCurrent('check', controller) && !$('panel-check').hidden && $('check-source').value === source._key && $('check-book-url').value.trim() === bookUrl && getSource(source._key)?._enabled);
       }
     } finally {
       if (state.tasks.get('check') === controller) {
@@ -784,7 +874,7 @@ export const sourcesClient = String.raw`
   document.querySelectorAll('[data-import-tab]').forEach((node) => node.addEventListener('click', () => importTab(node.dataset.importTab)));
   tabKeys('[data-import-tab]', 'importTab', importTab);
   $('add-source').addEventListener('click', () => { importTab('website'); $('import-dialog').showModal(); $('import-website').focus(); });
-  $('import-dialog').addEventListener('close', () => { abortTask('import'); $('import-submit').disabled = false; });
+  $('import-dialog').addEventListener('close', () => { abortTask('import'); invalidateAccessRecovery('import-status'); $('import-submit').disabled = false; });
   ['import-dialog', 'template-dialog'].forEach((id) => $(id).addEventListener('click', (event) => { if (event.target === $(id)) { const rect = $(id).getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) $(id).close(); } }));
   $('export-all').addEventListener('click', () => exportSources(state.sources));
   $('restore-builtin').addEventListener('click', () => loadBuiltin(true));
@@ -818,7 +908,10 @@ export const sourcesClient = String.raw`
   $('search-prev').addEventListener('click', () => searchBooks(Math.max(1, state.search.page - 1)));
   $('search-next').addEventListener('click', () => searchBooks(state.search.page + 1));
   $('search-source').addEventListener('change', () => { initialDiscovery = ''; clearSearchResults(); status('search-status', ''); updateDiscoveryState(); });
-  $('search-query').addEventListener('input', () => { initialDiscovery = ''; updateDiscoveryState(); });
+  $('search-query').addEventListener('input', () => { initialDiscovery = ''; invalidateAccessRecovery('search-status'); updateDiscoveryState(); });
+  ['import-website', 'import-url'].forEach((id) => $(id).addEventListener('input', () => invalidateAccessRecovery('import-status')));
+  $('check-source').addEventListener('change', () => invalidateAccessRecovery('check-progress'));
+  $('check-book-url').addEventListener('input', () => invalidateAccessRecovery('check-progress'));
   $('reader-prev').addEventListener('click', () => openChapter(state.readerIndex - 1));
   $('reader-next').addEventListener('click', () => openChapter(state.readerIndex + 1));
   $('reader-directory').addEventListener('click', backToDirectory);

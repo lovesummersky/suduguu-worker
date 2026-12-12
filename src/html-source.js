@@ -114,9 +114,11 @@ function documentFor(result, helpers) {
   const { document } = parseHTML(raw);
   if (document.querySelectorAll('*').length > MAX_NODES) fail(helpers, 'HTML_TOO_COMPLEX', '网页节点过多，已停止自动识别。', 502);
   const title = document.querySelector('title')?.textContent || '';
-  if (/just a moment|access denied|captcha|attention required|登录|人机验证|访问验证|security verification/i.test(title) ||
-      /cf-chl-|challenge-platform|g-recaptcha|hcaptcha|turnstile-wrapper/i.test(raw.slice(0, 80_000))) {
-    fail(helpers, 'ACCESS_RESTRICTED', '网站返回登录或访问验证页面，无法自动生成可阅读书源。', 502);
+  const cloudflare = document.querySelector('script[src*="/cdn-cgi/challenge"],iframe[src*="/cdn-cgi/challenge"],form[action*="/cdn-cgi/challenge"],[id^="cf-chl-"]');
+  const challenge = cloudflare || document.querySelector('.g-recaptcha,.hcaptcha,.h-captcha,.turnstile-wrapper');
+  if (/^(?:just a moment\b|access denied\b|captcha\b|attention required\b|login\b|sign in\b|登录|ログイン|人机验证|访问验证|security verification\b|verify you are human\b)/i.test(title.trim()) || challenge) {
+    fail(helpers, 'ACCESS_RESTRICTED', '网站返回登录或访问验证页面，无法自动生成可阅读书源。', 502,
+      { accessUrl: result.url, upstreamStatus: result.status || 200, accessKind: challenge || /^(?:just a moment|captcha|attention required|人机验证|访问验证|security verification|verify you are human)/i.test(title.trim()) ? 'challenge' : 'restricted', ...(cloudflare ? { provider: 'cloudflare' } : {}) });
   }
   if (/\b(?:401|403|404|429|500|502|503|504)\b|bad gateway|service unavailable|not found|页面不存在|网站维护/i.test(title)) {
     fail(helpers, 'UPSTREAM_ERROR', '网站返回错误页面，未将其作为作品内容。', 502);
@@ -532,7 +534,7 @@ export async function discoverHtmlSource(payload, helpers, options = {}) {
       verified = { bookPage, raw, source, book, chapter };
       break;
     } catch (error) {
-      if (!(error instanceof helpers.SourceError) || ['TIMEOUT', 'DISCOVERY_LIMIT'].includes(error.code)) throw error;
+      if (!(error instanceof helpers.SourceError) || ['TIMEOUT', 'DISCOVERY_LIMIT', 'ACCESS_RESTRICTED', 'RATE_LIMITED'].includes(error.code)) throw error;
       failures.push({ url: candidate, code: error.code, message: error.message });
       candidateError ||= error;
     }
