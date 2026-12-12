@@ -40,6 +40,32 @@ Source definitions: https://raw.githubusercontent.com/DowneyRem/PixivSource/main
 
 The application records the names and provenance of the two entries as unsupported configurations. It does not copy, distribute or execute their remote JavaScript/Java rules and does not assert a license for upstream novels.
 
+## Sudugu website rules
+
+Website: https://www.sudugu520.com/
+
+The declarative HTML configuration was independently derived from publicly accessible pages. It is not represented as a GitHub-sourced configuration. The application retrieves requested metadata and text on demand, does not bundle novels, and does not assert a license for upstream works.
+
+## LinkeDOM
+
+Package: `linkedom`, used through its Worker-compatible entry point to parse HTML without executing page scripts.
+
+ISC License
+
+Copyright (c) 2021, Andrea Giammarchi, @WebReflection
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
 ## MIT license
 
 The following MIT license text applies to the Chinese classical novel catalogue, Huaben and Jiuxiao source configurations identified above, with their respective copyright notices.

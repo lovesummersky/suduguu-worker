@@ -2,6 +2,7 @@ import { getOpenLibrarySources, normalizeOpenLibrarySource, searchOpenLibrary, g
 import { getHuabenSource, normalizeHuabenSource, searchHuaben, getHuabenBook, getHuabenChapter } from './huaben.js';
 import { getJiuxiaoSource, normalizeJiuxiaoSource, searchJiuxiao, getJiuxiaoBook, getJiuxiaoChapter } from './jiuxiao.js';
 import { getLinpxSources, normalizeLinpxSource } from './linpx.js';
+import { getSuduguSource, normalizeHtmlSource, discoverHtmlSource, searchHtmlBooks, getHtmlBook, getHtmlChapter } from './html-source.js';
 
 // Source definitions are data. Remote Legado JavaScript/Java is never evaluated.
 const PIXIV_ORIGIN = 'https://www.pixiv.net';
@@ -156,7 +157,7 @@ async function safeFetch(input, options = {}, constraints = {}) {
       await ensurePublicDns(url.hostname, options, controller.signal);
       const response = await fetcher(url.href, {
         method: 'GET', redirect: 'manual', signal: controller.signal,
-        headers: { accept: 'application/json, text/plain;q=0.9', ...(url.origin === PIXIV_ORIGIN ? { referer: `${PIXIV_ORIGIN}/novel/` } : {}) },
+        headers: { accept: constraints.html ? 'text/html, application/xhtml+xml;q=0.9' : 'application/json, text/plain;q=0.9', ...(url.origin === PIXIV_ORIGIN ? { referer: `${PIXIV_ORIGIN}/novel/` } : {}) },
       });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
@@ -232,6 +233,7 @@ function pixivSource(name = '🅿️ Pixiv 小说', provenance = SOURCE_URL, res
 export function getBuiltinSources() {
   return [
     getJiuxiaoSource(),
+    getSuduguSource(),
     ...getOpenLibrarySources(),
     getHuabenSource(),
     ...getLinpxSources(),
@@ -277,6 +279,7 @@ export function normalizeSource(raw, provenance = '') {
   checkObject(raw);
   const linpx = normalizeLinpxSource(raw);
   if (linpx) return linpx;
+  if (raw.type === 'html') return normalizeHtmlSource(raw, htmlHelpers());
   if (raw.type === 'github-catalog') {
     const source = normalizeOpenLibrarySource(raw);
     if (!source) problem('INVALID_SOURCE', '未识别的 GitHub 书源，请使用网站提供的开源书源配置。');
@@ -411,6 +414,35 @@ function jiuxiaoHelpers() {
     },
     normalizeContent, validateChapterContent, SourceError,
   };
+}
+
+function htmlHelpers() {
+  return {
+    fetchPage: async (url, options, origin) => {
+      const result = await safeFetch(url, options, { origin, html: true });
+      if (looksLikeAccessPage(result.text)) problem('ACCESS_RESTRICTED', '网站返回登录或访问验证页面，无法自动识别书源。', 502);
+      if (/<title[^>]*>[^<]*(?:\b(?:401|403|404|429|500|502|503|504)\b|bad gateway|service unavailable|internal server error|not found|出错|错误)/i.test(result.text.slice(0, 50_000))) {
+        problem('INVALID_CONTENT', '网站返回错误页面，未将其作为作品内容。', 502);
+      }
+      if (result.contentType && !/(?:text\/html|application\/xhtml\+xml)/i.test(result.contentType)) {
+        problem('UPSTREAM_FORMAT', '网站未返回 HTML 网页，请使用 JSON 书源导入方式。', 422);
+      }
+      const charset = (result.contentType.match(/charset\s*=\s*["']?([^\s;"']+)/i) || result.text.slice(0, 4096).match(/<meta[^>]+charset\s*=\s*["']?([^\s;"'/>]+)/i))?.[1];
+      if (charset && !/^utf-?8$/i.test(charset)) problem('UNSUPPORTED_ENCODING', '网站未使用 UTF-8 编码，当前自动识别暂不支持此字符编码。', 422);
+      return result;
+    },
+    validatePublicUrl, normalizeContent, validateChapterContent, SourceError,
+  };
+}
+
+export async function discoverSource(payload, options = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.url !== 'string' || !payload.url.trim()) {
+    problem('INVALID_REQUEST', '请提供要识别的网站 HTTPS 网址。');
+  }
+  if (Object.keys(payload).some(key => key !== 'url')) problem('INVALID_REQUEST', '网站识别只接受 url 字段；不接受脚本、Cookie 或自定义请求头。');
+  validatePublicUrl(payload.url);
+  const bounded = { ...options, deadline: Math.min(options.deadline || Infinity, Date.now() + 32_000) };
+  return discoverHtmlSource(payload, htmlHelpers(), bounded);
 }
 
 function pathValue(data, path) {
@@ -595,6 +627,7 @@ export async function searchBooks(sourceInput, query, page = 1, options = {}) {
   if (source.type === 'github-catalog') return searchOpenLibrary(source, query, page);
   if (source.type === 'huaben') return searchHuaben(source, query, page, huabenHelpers(), options);
   if (source.type === 'jiuxiao') return searchJiuxiao(source, query, page, jiuxiaoHelpers(), options);
+  if (source.type === 'html') return searchHtmlBooks(source, query, page, htmlHelpers(), options);
   if (source.type === 'pixiv') {
     if (/^(?:https:\/\/|\d+$)/i.test(query)) {
       const book = await getPixivBook(query, options);
@@ -626,6 +659,7 @@ export async function getBook(sourceInput, bookUrl, options = {}) {
   if (source.type === 'github-catalog') return getOpenLibraryBook(source, bookUrl, openLibraryHelpers(), options);
   if (source.type === 'huaben') return getHuabenBook(source, bookUrl, huabenHelpers(), options);
   if (source.type === 'jiuxiao') return getJiuxiaoBook(source, bookUrl, jiuxiaoHelpers(), options);
+  if (source.type === 'html') return getHtmlBook(source, bookUrl, htmlHelpers(), options);
   if (source.type === 'pixiv') return { book: await getPixivBook(bookUrl, options) };
   bookUrl = sourceLink(bookUrl, source);
   const data = await remoteJson(renderTemplate(source.book.url, { bookUrl }, source), options, { origin: new URL(source.baseUrl).origin });
@@ -646,6 +680,7 @@ export async function getChapter(sourceInput, chapterUrl, options = {}) {
   if (source.type === 'github-catalog') return getOpenLibraryChapter(source, chapterUrl, openLibraryHelpers(), options);
   if (source.type === 'huaben') return getHuabenChapter(source, chapterUrl, huabenHelpers(), options);
   if (source.type === 'jiuxiao') return getJiuxiaoChapter(source, chapterUrl, jiuxiaoHelpers(), options);
+  if (source.type === 'html') return getHtmlChapter(source, chapterUrl, htmlHelpers(), options);
   if (source.type === 'pixiv') {
     const reference = parsePixivReference(chapterUrl);
     if (reference.type !== 'novel') problem('INVALID_CHAPTER_URL', '章节需要单篇小说地址，不能使用系列地址。');
@@ -700,7 +735,7 @@ export async function handleSourceApi(request, url = new URL(request.url), optio
       if (request.method !== 'GET') problem('METHOD_NOT_ALLOWED', '此接口仅支持 GET。', 405);
       return jsonResponse({ sources: getBuiltinSources() });
     }
-    if (!['import', 'search', 'book', 'chapter', 'check'].includes(action)) problem('NOT_FOUND', '没有这个书源接口。', 404);
+    if (!['import', 'discover', 'search', 'book', 'chapter', 'check'].includes(action)) problem('NOT_FOUND', '没有这个书源接口。', 404);
     if (request.method !== 'POST') problem('METHOD_NOT_ALLOWED', '此接口仅支持 POST。', 405);
     if (!request.headers.get('content-type')?.toLowerCase().includes('application/json')) problem('CONTENT_TYPE', '请使用 application/json 请求。', 415);
     if (Number(request.headers.get('content-length')) > INPUT_LIMIT) problem('REQUEST_TOO_LARGE', '请求超过 650 KB。', 413);
@@ -708,6 +743,7 @@ export async function handleSourceApi(request, url = new URL(request.url), optio
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) problem('INVALID_REQUEST', '请求必须是 JSON 对象。');
     let result;
     if (action === 'import') result = await importSources(payload, options);
+    else if (action === 'discover') result = await discoverSource(payload, options);
     else if (action === 'search') result = await searchBooks(payload.source, payload.query, payload.page ?? 1, options);
     else if (action === 'book') result = await getBook(payload.source, payload.bookUrl, options);
     else if (action === 'chapter') result = await getChapter(payload.source, payload.chapterUrl, options);

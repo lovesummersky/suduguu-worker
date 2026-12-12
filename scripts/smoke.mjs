@@ -28,10 +28,22 @@ const checks = [
     }));
     const response = await fetch(`${origin}/api/sources/builtin`);
     const { sources } = await response.json();
-    check(sources.length === 10 && sources.filter(source => source.compatibility.supported).length === 7, 'Expected ten configurations including the modern xianxia adapter');
+    check(sources.length === 11 && sources.filter(source => source.compatibility.supported).length === 8, 'Expected eleven configurations including the HTML website source');
     check(new Set(sources.map(source => source.id)).size === sources.length, 'Source IDs must be unique');
     check(sources[0].id === 'jiuxiao-public', 'Modern fantasy source must be the default reading entry');
     return { sources: sources.length };
+  }],
+  ['website discovery and paginated chapter targets', async () => {
+    const result = await post('discover', { url: 'https://www.sudugu520.com/' });
+    const source = result.sources?.[0];
+    check(source?.type === 'html' && source.compatibility.supported, 'Website discovery must produce a usable HTML source');
+    check(result.discovery?.searchVerified === true, 'Website search must be verified against an actual work');
+    const search = await post('search', { source, query: '苟在两界修仙', page: 1 });
+    const match = search.books.find(book => book.title === '苟在两界修仙');
+    check(match && new URL(match.bookUrl).origin === source.baseUrl, 'Expected a real book from the discovered website');
+    const report = await post('check', { source, bookUrl: match.bookUrl });
+    check(report.passed && report.results.length === 3, 'Complete chapters 1,100,200 must pass after same-chapter pagination: ' + JSON.stringify(report.results?.map(item => ({ target: item.chapterNumber, status: item.status, error: item.error }))));
+    return { discovery: result.discovery, title: report.book.title, totalChapters: report.book.totalChapters, results: report.results.map(item => ({ target: item.chapterNumber, status: item.status, wordCount: item.validation?.wordCount })) };
   }],
   ['modern fantasy and xianxia', async () => {
     const response = await fetch(`${origin}/api/sources/builtin`);

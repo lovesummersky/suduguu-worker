@@ -10,7 +10,7 @@ export const sourcesClient = String.raw`
   const DISCOVERY_GENRES = ['玄幻', '修仙', '仙侠'];
   const TARGETS = [1, 100, 200];
   const $ = (id) => document.getElementById(id);
-  const state = { sources: [], removedBuiltin: [], builtin: [], importMode: 'url', fileText: '', search: { query: '', page: 1, sourceId: '', books: [] }, activeBook: null, readerIndex: 0, readerChapter: null, checking: false, checkContext: null, tasks: new Map(), font: 19, night: false };
+  const state = { sources: [], removedBuiltin: [], builtin: [], importMode: 'website', fileText: '', search: { query: '', page: 1, sourceId: '', books: [] }, activeBook: null, readerIndex: 0, readerChapter: null, checking: false, checkContext: null, tasks: new Map(), font: 19, night: false };
   const pageParams = new URLSearchParams(location.search);
   const isBookPage = location.pathname === '/book' || location.pathname === '/book/';
   const requestedGenre = pageParams.get('genre');
@@ -77,6 +77,7 @@ export const sourcesClient = String.raw`
     return 'source-' + (hash >>> 0).toString(36);
   }
   function isSupported(source) { return Boolean(source && source.compatibility && source.compatibility.supported === true); }
+  function canSearch(source) { return isSupported(source) && !(source.type === 'html' && (!source.search || source.compatibility.searchSupported === false)); }
   function normalizeSource(source, prior, builtin) {
     const result = Object.assign({}, source);
     result._key = keyFor(source);
@@ -200,6 +201,7 @@ export const sourcesClient = String.raw`
     });
     $('discovery-note').textContent = genre
       ? '当前浏览九霄中文网的“' + (genre === '玄幻' ? '玄幻' : '仙侠') + '”真实分类' + (genre === '修仙' ? '（修仙入口）' : '') + '。作品与目录实时读取；正文是否完整、可读，可以打开作品后逐章检测。'
+      : source && !canSearch(source) ? '当前书源：' + sourceName(source) + '。尚未识别出可用搜索入口，可以展开下方“已经有作品链接？直接打开”，或从书源卡片打开示例作品。'
       : source ? '当前书源：' + sourceName(source) + '。输入书名、作者或关键词搜索；上方分类入口使用九霄中文网，修仙对应“仙侠”分类。'
       : '上方入口使用九霄中文网的真实分类；修仙对应“仙侠”分类。也可选择其他已启用书源按关键词搜索。';
     const message = discoveryUnavailableMessage();
@@ -255,18 +257,18 @@ export const sourcesClient = String.raw`
     $('export-all').disabled = state.sources.length === 0;
     const list = $('source-list');
     list.replaceChildren();
-    if (!state.sources.length) list.append(emptyState('给书房，添一处入口。', '添加书源 JSON，或恢复内置开源书源。'));
+    if (!state.sources.length) list.append(emptyState('给书房，添一处入口。', '输入小说网站自动识别，导入书源 JSON，或恢复内置书源。'));
     state.sources.forEach((source) => {
       const compatible = isSupported(source);
       const card = el('article', 'source-card' + (!source._enabled ? ' is-disabled' : ''));
       const top = el('div', 'source-card-top');
-      const icon = el('div', 'source-icon' + (source.type === 'pixiv' ? ' pixiv' : source.type === 'jiuxiao' ? ' jiuxiao' : ''), source.type === 'pixiv' ? 'P' : source.type === 'jiuxiao' ? '仙' : source.type === 'github-catalog' ? '古' : source.type === 'huaben' ? '话' : source.type === 'unsupported' ? '◇' : 'J');
+      const icon = el('div', 'source-icon' + (source.type === 'pixiv' ? ' pixiv' : source.type === 'jiuxiao' ? ' jiuxiao' : source.type === 'html' ? ' website' : ''), source.type === 'pixiv' ? 'P' : source.type === 'jiuxiao' ? '仙' : source.type === 'github-catalog' ? '古' : source.type === 'huaben' ? '话' : source.type === 'html' ? '网' : source.type === 'unsupported' ? '◇' : 'J');
       icon.setAttribute('aria-hidden', 'true');
       const titleBlock = el('div', 'source-title-block');
       const title = el('div', 'source-card-title');
       title.append(el('h3', '', sourceName(source)));
       if (source._builtin) title.append(el('span', 'badge', '内置'));
-      const modeLabel = source.type === 'jiuxiao' ? '玄幻 / 仙侠分类' : source.type === 'github-catalog' ? 'GitHub 古典小说' : source.type === 'huaben' ? '公开免费章节' : source.type === 'pixiv' ? '小说适配' : '声明式 JSON';
+      const modeLabel = source.type === 'jiuxiao' ? '玄幻 / 仙侠分类' : source.type === 'github-catalog' ? 'GitHub 古典小说' : source.type === 'huaben' ? '公开免费章节' : source.type === 'pixiv' ? '小说适配' : source.type === 'html' ? '网页书源' : '声明式 JSON';
       title.append(el('span', 'badge ' + (compatible ? 'good' : 'warn'), compatible ? modeLabel : '暂不兼容'));
       titleBlock.append(title, el('p', 'source-url', source.baseUrl || source.bookSourceUrl || source.url || '未提供地址'));
       const toggle = el('label', 'toggle');
@@ -285,11 +287,12 @@ export const sourcesClient = String.raw`
       card.append(top, el('p', 'source-description', description || (compatible ? '支持真实作品搜索、目录与正文读取。使用前可以先检查指定作品的章节质量。' : '配置已保存。此类型暂时无法用于文字搜索、阅读与正文检测。')));
       const foot = el('div', 'source-card-foot');
       const capabilities = el('div', 'source-capabilities');
-      (compatible ? ['✓ 作品搜索', '✓ 目录阅读', '✓ 正文检测'] : ['配置已保存', '不支持文字检测']).forEach((text) => capabilities.append(el('span', '', text)));
+      (compatible ? [canSearch(source) ? '✓ 作品搜索' : '作品链接直达', '✓ 目录阅读', '✓ 正文检测'] : ['配置已保存', '不支持文字检测']).forEach((text) => capabilities.append(el('span', '', text)));
       const actions = el('div', 'source-actions');
       const search = button('搜索', '', () => { initialDiscovery = ''; clearSearchResults(); $('search-source').value = source._key; switchTab('search'); updateDiscoveryState(); $('search-query').focus(); });
       const check = button('检测', '', () => prepareCheck(source, '', false));
-      search.disabled = check.disabled = !source._enabled || !compatible;
+      search.disabled = !source._enabled || !canSearch(source);
+      check.disabled = !source._enabled || !compatible;
       actions.append(search, check);
       if (compatible && safeLink(source.exampleBookUrl)) {
         actions.append(bookLink(source, source.exampleBookUrl, '打开示例作品 ↗', 'text-button'));
@@ -380,22 +383,50 @@ export const sourcesClient = String.raw`
     toast('已导出 ' + sources.length + ' 条书源');
   }
   function importTab(name, focus) {
+    abortTask('import');
     state.importMode = name;
     document.querySelectorAll('[data-import-tab]').forEach((node) => {
       const active = node.dataset.importTab === name;
       node.classList.toggle('active', active);
       node.setAttribute('aria-selected', String(active));
       node.tabIndex = active ? 0 : -1;
-      $('import-' + node.dataset.importTab + '-panel').hidden = !active;
+      const panel = $('import-' + node.dataset.importTab + '-panel');
+      panel.hidden = !active;
+      panel.querySelectorAll('input, textarea').forEach((input) => { input.disabled = !active; });
     });
     if (focus) $('import-tab-' + name).focus();
+    $('import-submit').disabled = false;
+    $('import-submit').textContent = name === 'website' ? '识别并添加书源 ＋' : '导入书源 ＋';
     status('import-status', '');
+  }
+  function discoveredSourceMessage(data) {
+    const discovery = data.discovery || {};
+    const firstChapter = discovery.firstChapter || {};
+    const search = discovery.search || {};
+    const title = typeof discovery.sampleBookTitle === 'string' ? discovery.sampleBookTitle : '';
+    const count = Number(discovery.chapterCount);
+    const wordCount = Number(discovery.firstChapterWordCount || firstChapter.wordCount);
+    const details = [];
+    if (title) details.push('样例《' + title + '》');
+    if (Number.isInteger(count) && count > 0) details.push('目录 ' + count + ' 章');
+    if (Number.isInteger(wordCount) && wordCount > 0) details.push('首章 ' + wordCount + ' 个有效字符');
+    const verified = discovery.searchVerified === true || search.verified === true;
+    details.push(verified ? '作品搜索已验证' : '搜索尚未验证，可从卡片打开示例作品或使用作品链接');
+    const warnings = Array.isArray(discovery.warnings) ? discovery.warnings.filter((item) => typeof item === 'string').slice(0, 4) : [];
+    return '网页书源已保存。' + details.join('；') + '。这次验证仅覆盖样例目录与首章；请使用“检测”单独核验同一作品第 1、100、200 章，结果不代表全站或全书。' + (warnings.length ? ' ' + warnings.join(' ') : '');
   }
   async function importSources(event) {
     event.preventDefault();
     let payload;
+    const websiteMode = state.importMode === 'website';
     try {
-      if (state.importMode === 'url') {
+      if (websiteMode) {
+        const url = $('import-website').value.trim();
+        if (!url) throw new Error('请输入小说网站首页或作品网址。');
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('请输入不含账号密码的 HTTPS 网站网址。');
+        payload = { url: parsed.href };
+      } else if (state.importMode === 'url') {
         const url = $('import-url').value.trim();
         if (!url) throw new Error('请输入书源 JSON 链接。');
         const parsed = new URL(url);
@@ -411,17 +442,19 @@ export const sourcesClient = String.raw`
     } catch (error) { status('import-status', error.message || '链接格式有误。', 'error'); return; }
     const controller = newTask('import');
     $('import-submit').disabled = true;
-    status('import-status', '正在读取并检查书源兼容性…', 'loading');
+    status('import-status', websiteMode ? '正在分析网站的搜索入口、作品目录与首章正文，通过后自动保存…' : '正在读取并检查书源兼容性…', 'loading');
     try {
-      const data = await api('import', payload, controller.signal);
+      const data = await api(websiteMode ? 'discover' : 'import', payload, controller.signal);
       if (!isCurrent('import', controller)) return;
       if (!Array.isArray(data.sources) || !data.sources.length) throw new Error('没有从配置中找到可导入的书源。');
+      if (websiteMode && data.sources.some((source) => !isSupported(source))) throw new Error('尚未识别出可读取目录与正文的书源，未保存。');
       const merged = mergeSources(data.sources, false);
       const unsupported = data.sources.filter((source) => !isSupported(source)).length;
       $('import-dialog').close();
-      toast('已导入 ' + data.sources.length + ' 条书源（新增 ' + merged.added + '，更新 ' + merged.updated + '）' + (unsupported ? '；' + unsupported + ' 条暂不兼容' : ''));
+      toast((websiteMode ? '已识别并添加 ' : '已导入 ') + data.sources.length + ' 条书源（新增 ' + merged.added + '，更新 ' + merged.updated + '）' + (unsupported ? '；' + unsupported + ' 条暂不兼容' : ''));
       status('import-status', '');
-      if (unsupported) notice('本次有 ' + unsupported + ' 条书源暂不支持文字阅读，已保留配置并停用。你可以在书源卡片中查看原因。');
+      if (websiteMode) notice(discoveredSourceMessage(data));
+      else if (unsupported) notice('本次有 ' + unsupported + ' 条书源暂不支持文字阅读，已保留配置并停用。你可以在书源卡片中查看原因。');
     } catch (error) { if (error.name !== 'AbortError') status('import-status', errorText(error), 'error'); }
     finally { if (state.tasks.get('import') === controller) $('import-submit').disabled = false; }
   }
@@ -429,6 +462,7 @@ export const sourcesClient = String.raw`
     initialDiscovery = '';
     let source;
     try { source = activeSource('search-source'); } catch (error) { status('search-status', error.message, 'error'); return; }
+    if (!canSearch(source)) { status('search-status', '此网页书源尚未识别出可用搜索入口。请展开“已经有作品链接？直接打开”，或到书源卡片打开示例作品。', 'error'); return; }
     const query = $('search-query').value.trim();
     if (!query) { $('search-query').focus(); return; }
     clearSearchResults();
@@ -749,13 +783,14 @@ export const sourcesClient = String.raw`
   $('discovery-manage').addEventListener('click', () => selectTab('manage', true));
   document.querySelectorAll('[data-import-tab]').forEach((node) => node.addEventListener('click', () => importTab(node.dataset.importTab)));
   tabKeys('[data-import-tab]', 'importTab', importTab);
-  $('add-source').addEventListener('click', () => { status('import-status', ''); $('import-dialog').showModal(); });
+  $('add-source').addEventListener('click', () => { importTab('website'); $('import-dialog').showModal(); $('import-website').focus(); });
   $('import-dialog').addEventListener('close', () => { abortTask('import'); $('import-submit').disabled = false; });
   ['import-dialog', 'template-dialog'].forEach((id) => $(id).addEventListener('click', (event) => { if (event.target === $(id)) { const rect = $(id).getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) $(id).close(); } }));
   $('export-all').addEventListener('click', () => exportSources(state.sources));
   $('restore-builtin').addEventListener('click', () => loadBuiltin(true));
   $('pixiv-preset').addEventListener('click', () => { $('import-url').value = PIXIV_SOURCE_URL; $('import-url').focus(); });
   $('linpx-preset').addEventListener('click', () => { $('import-url').value = LINPX_SOURCE_URL; $('import-url').focus(); });
+  $('website-preset').addEventListener('click', () => { $('import-website').value = 'https://www.sudugu520.com/'; $('import-website').focus(); });
   $('import-form').addEventListener('submit', importSources);
   $('import-file').addEventListener('change', async () => {
     const file = $('import-file').files[0]; state.fileText = '';

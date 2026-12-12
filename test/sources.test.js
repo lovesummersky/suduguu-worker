@@ -281,7 +281,7 @@ test('API returns consistent errors without stacks and honors method/content-typ
   const notOurs = await handleSourceApi(new Request('https://reader.org/'));
   assert.equal(notOurs, null);
   const builtin = await handleSourceApi(new Request('https://reader.org/api/sources/builtin'));
-  assert.equal((await builtin.json()).sources.length, 10);
+  assert.equal((await builtin.json()).sources.length, 11);
   assert.equal(builtin.headers.get('cache-control'), 'no-store');
   const wrongMethod = await handleSourceApi(new Request('https://reader.org/api/sources/import'));
   assert.equal(wrongMethod.status, 405);
@@ -293,8 +293,68 @@ test('API returns consistent errors without stacks and honors method/content-typ
   assert.equal(failure.error.stack, undefined);
 });
 
+test('website discovery API uses safe HTML fetch and returns an importable source with sample evidence', async () => {
+  const origin = 'https://novels.readers.org';
+  const pages = new Map([
+    [origin + '/', '<html><head><title>山间书库</title></head><body><form action="/find"><input name="q"></form><h3><a href="/book/7/">山中修行</a></h3></body></html>'],
+    [origin + '/book/7/', '<html><body><h1>山中修行</h1><div id="list"><a href="1.html">第一章 入山</a><a href="2.html">第二章 修行</a></div></body></html>'],
+    [origin + '/book/7/1.html', '<html><body><h1>第一章 入山</h1><div id="content"><p>' + validText + '</p></div></body></html>'],
+    [origin + '/find?q=' + encodeURIComponent('山中修行'), '<html><body><h3><a href="/book/7/">山中修行</a></h3></body></html>'],
+  ]);
+  const calls = [];
+  const options = { resolveHost: publicDns, fetch: async (url, init) => {
+    calls.push(url);
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'manual');
+    assert.match(init.headers.accept, /text\/html/);
+    assert.ok(pages.has(url), url);
+    return new Response(pages.get(url), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  } };
+  const request = new Request('https://reader.org/api/sources/discover', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: origin + '/' }),
+  });
+  const response = await handleSourceApi(request, undefined, options);
+  const result = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(result));
+  assert.equal(result.discovery.status, 'ready');
+  assert.equal(result.discovery.firstChapterWordCount, 1001);
+  assert.equal(result.discovery.searchVerified, true);
+  assert.equal(result.discovery.chapterCount, 2);
+  const imported = await importSources({ json: result.sources });
+  assert.deepEqual(imported.sources, result.sources);
+  const report = await checkBook(result.sources[0], result.discovery.sampleBookUrl, options);
+  assert.equal(report.passed, false, 'A validated first chapter must not imply chapters 100/200 exist');
+  assert.equal(report.results[0].status, 'passed');
+  assert.ok(report.results.slice(1).every(row => row.status === 'uncovered'));
+  assert.ok(calls.length <= 6);
+});
+
+test('website discovery rejects extra fields and private destinations before retrieving a page', async () => {
+  for (const payload of [{ url: 'https://novels.readers.org', cookie: 'session' }, { url: 'https://127.0.0.1' }, { url: '' }]) {
+    const response = await handleSourceApi(new Request('https://reader.org/api/sources/discover', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    }), undefined, { resolveHost: publicDns, fetch: async () => assert.fail('Invalid input must not fetch') });
+    assert.equal(response.status, 400);
+    assert.ok((await response.json()).error.code);
+  }
+});
+
+test('website discovery reports unsupported encodings and blocks cross-origin redirects', async () => {
+  for (const [remote, expected] of [
+    [new Response('<html><body>内容</body></html>', { headers: { 'content-type': 'text/html; charset=gbk' } }), 'UNSUPPORTED_ENCODING'],
+    [new Response(null, { status: 302, headers: { location: 'https://another.readers.org/' } }), 'UNSAFE_URL'],
+  ]) {
+    let calls = 0;
+    const response = await handleSourceApi(new Request('https://reader.org/api/sources/discover', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://novels.readers.org/' }),
+    }), undefined, { resolveHost: publicDns, fetch: async () => { calls++; return remote; } });
+    assert.equal((await response.json()).error.code, expected);
+    assert.equal(calls, 1);
+  }
+});
+
 test('new native sources preserve exported disabled state on import', async () => {
-  const registered = getBuiltinSources().filter(source => ['github-catalog', 'huaben', 'jiuxiao'].includes(source.type));
+  const registered = getBuiltinSources().filter(source => ['github-catalog', 'huaben', 'jiuxiao', 'html'].includes(source.type));
   const { sources } = await importSources({ json: registered.map(source => ({ ...source, enabled: false })) });
   assert.equal(sources.length, registered.length);
   assert.ok(sources.every(source => source.enabled === false));
