@@ -28,6 +28,14 @@ export const sourcesHtml = `<!doctype html>
     </div>
     <div class="book-page-heading" id="book-page-heading" hidden><a class="text-button" href="/?genre=修仙">← 返回找书</a><h1>作品阅读</h1><div class="book-page-actions"><button class="text-button" id="book-page-directory" type="button" disabled>返回作品目录</button><a class="text-button" href="/sources">管理书源 →</a></div></div>
     <div id="global-notice" class="notice" role="status" hidden></div>
+    <details id="browser-assist" class="browser-assist">
+      <summary>69书吧 · 浏览器辅助读取 <span id="browser-connection-badge">未连接</span></summary>
+      <div class="browser-assist-body"><p>原站能打开，但服务器读取受限时，可通过当前电脑的浏览器读取公开目录与正文。需要在打开本站的同一个 Chrome 或 Edge 中安装助手，并保留69书吧标签页。</p>
+        <ol><li><a href="/browser-helper.zip" download="slow-reader-browser-helper.zip">下载浏览器助手 ZIP</a>，解压到固定文件夹。</li><li>打开浏览器“扩展程序 → 管理扩展”，启用“开发人员模式”，点击“加载已解压的扩展程序”，选择解压后的文件夹。</li><li>刷新本站，点击下方“连接并添加69书吧”。原站打开后返回本站，再打开作品链接或运行检测。</li></ol>
+        <div class="browser-assist-actions"><button id="browser-connect" class="button button-secondary" type="button">连接并添加69书吧</button><button id="browser-disconnect" class="text-button" type="button" hidden>断开连接</button><a href="https://www.69shuba.com/" target="_blank" rel="noopener noreferrer" class="text-button">去原站找书 ↗</a></div>
+        <p id="browser-assist-status" class="request-status" role="status">助手仅适配69书吧的公开作品与章节；遇到访问验证会停止并提示，不会自动完成验证码。手机浏览器暂不支持此助手。</p>
+      </div>
+    </details>
     <section id="panel-manage" role="tabpanel" aria-labelledby="tab-manage">
       <div class="manage-layout">
         <div>
@@ -76,6 +84,7 @@ export const sourcesHtml = `<!doctype html>
   </dialog>
   <dialog id="template-dialog" class="modal template-modal"><form method="dialog"><button class="modal-close" aria-label="关闭格式说明">×</button></form><p class="eyebrow">MAKE IT YOUR OWN</p><h2>自定义书源格式</h2><p class="modal-description">小说网站可以在“网站识别”中自动生成网页书源；生成的配置可以导出并再次导入。下方为手动填写的 JSON API 书源示例：使用字段路径与 URL 模板，仅支持同站点 GET 请求，字段路径支持 data.books 或 data.books[0].title，search、book、chapter 三块规则均为必填。</p><div class="template-note"><strong>阅读（Legado）书源兼容性</strong><p>可导入书源信息并显示兼容性；复杂 JavaScript、登录或验证码规则不会执行或移植。导出的是规范化书源配置。内置 Pixiv 使用专用适配器，公开内容仍可能受到网站访问限制。</p></div><pre id="source-template" class="source-template" tabindex="0" aria-label="自定义JSON书源示例">正在准备格式示例…</pre><div class="modal-actions"><p class="field-help">请将示例域名与字段路径替换为你有权使用的 API。</p><button id="copy-template" class="button button-secondary">复制模板</button></div></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/browser-client.js" defer></script>
   <script src="/sources-client.js" defer></script>
 </body></html>`;
 

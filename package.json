@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:browser-helper": "node scripts/build-browser-extension.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy"
   },

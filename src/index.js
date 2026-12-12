@@ -2,6 +2,8 @@ import { handleSourceApi } from './sources.js';
 import { sourcesHtml, bookHtml } from './sources-page.js';
 import { sourcesClient } from './sources-client.js';
 import { sourcesCss } from './sources-style.js';
+import { browserClient } from './browser-client.js';
+import { browserExtensionBase64, browserExtensionFilename } from './browser-extension-package.js';
 
 const html = `<!doctype html>
 <html lang="zh-CN">
@@ -107,9 +109,17 @@ export default {
     if (!['GET', 'HEAD'].includes(request.method)) {
       return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
     }
+    if (url.pathname === '/browser-helper.zip') {
+      const archive = request.method === 'HEAD' ? null : Uint8Array.from(atob(browserExtensionBase64), char => char.charCodeAt(0));
+      return new Response(archive, { headers: {
+        'content-type': 'application/zip', 'content-disposition': 'attachment; filename="' + browserExtensionFilename + '"',
+        'cache-control': 'public, max-age=0, must-revalidate', 'x-content-type-options': 'nosniff',
+      } });
+    }
     const assets = {
       '/sources.css': [sourcesCss, 'text/css; charset=utf-8'],
       '/sources-client.js': [sourcesClient, 'text/javascript; charset=utf-8'],
+      '/browser-client.js': [browserClient, 'text/javascript; charset=utf-8'],
     };
     const bookPage = url.pathname === '/book' || url.pathname === '/book/';
     const sourcePage = bookPage || url.pathname === '/' || url.pathname === '/sources' || url.pathname === '/sources/';

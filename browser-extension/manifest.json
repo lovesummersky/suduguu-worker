@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "慢读 · 69书吧浏览器助手",
+  "version": "1.0.0",
+  "description": "使用当前浏览器读取69书吧的公开目录和正文，交给慢读阅读器解析。遇到访问验证时停止。",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://www.69shuba.com/*",
+    "https://suduguu-reader.summer-f86.workers.dev/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://suduguu-reader.summer-f86.workers.dev/*"],
+      "js": ["bridge-core.js", "reader.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.69shuba.com/*"],
+      "js": ["bridge-core.js", "source.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

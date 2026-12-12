@@ -83,6 +83,29 @@ test('source API is JSON and unknown APIs never fall back to successful HTML', a
   }
 });
 
+test('browser helper is downloadable and its bridge uses a separate self hosted script', async () => {
+  const page = await worker.fetch(request('/book'));
+  const html = await page.text();
+  assert.ok(html.indexOf('/browser-client.js') < html.indexOf('/sources-client.js'));
+  assert.match(html, /href="\/browser-helper\.zip"/);
+  assert.match(html, /加载已解压的扩展程序/);
+  const script = await worker.fetch(request('/browser-client.js'));
+  assert.match(script.headers.get('content-type'), /^text\/javascript/);
+  const content = await script.text();
+  assert.doesNotThrow(() => new Script(content));
+  assert.match(content, /slow-reader-browser-v1/);
+  const archive = await worker.fetch(request('/browser-helper.zip'));
+  assert.equal(archive.status, 200);
+  assert.equal(archive.headers.get('content-type'), 'application/zip');
+  assert.match(archive.headers.get('content-disposition'), /^attachment; filename="slow-reader-browser-helper/);
+  const bytes = new Uint8Array(await archive.arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 4)], [0x50, 0x4b, 3, 4]);
+  const head = await worker.fetch(request('/browser-helper.zip', { method: 'HEAD' }));
+  assert.equal(head.status, 200);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.equal((await worker.fetch(request('/browser-helper.zip', { method: 'POST' }))).status, 405);
+});
+
 test('HEAD does not send page bodies and page routes reject mutation methods', async () => {
   for (const path of ['/sources', '/book?source=jiuxiao-public&url=https%3A%2F%2Fjiuxiaozw.com%2Fbook%2F6aa9b7803fdb95f2110b1d5b', '/book/']) {
     const head = await worker.fetch(request(path, { method: 'HEAD' }));

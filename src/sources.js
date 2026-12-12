@@ -3,6 +3,7 @@ import { getHuabenSource, normalizeHuabenSource, searchHuaben, getHuabenBook, ge
 import { getJiuxiaoSource, normalizeJiuxiaoSource, searchJiuxiao, getJiuxiaoBook, getJiuxiaoChapter } from './jiuxiao.js';
 import { getLinpxSources, normalizeLinpxSource } from './linpx.js';
 import { getSuduguSource, normalizeHtmlSource, discoverHtmlSource, searchHtmlBooks, getHtmlBook, getHtmlChapter } from './html-source.js';
+import { BROWSER_INPUT_LIMIT, parseBrowserRequest } from './browser-source.js';
 
 // Source definitions are data. Remote Legado JavaScript/Java is never evaluated.
 const PIXIV_ORIGIN = 'https://www.pixiv.net';
@@ -211,7 +212,7 @@ function accessPageInfo(text) {
     /<[^>]+\b(?:id|class)\s*=\s*["'][^"']*\bcf-chl-/i.test(sample);
   const widget = /<[^>]+\b(?:id|class)\s*=\s*["'][^"']*\b(?:g-recaptcha|hcaptcha|h-captcha|turnstile-wrapper)\b/i.test(sample);
   const title = (sample.match(/<title\b[^>]*>([^<]*)<\/title\s*>/i)?.[1] || '').trim();
-  const challengeTitle = /^(?:just a moment\b|attention required\b|captcha\b|verify you are human\b|security verification\b|人机验证|访问验证)/i.test(title);
+  const challengeTitle = /^(?:just a moment\b|attention required\b|captcha\b|verify you are human\b|security verification\b|人机验证|访问验证)/i.test(title) || /^(?:请稍候|正在进行安全验证)[.…。\s]*$/.test(title);
   if (cloudflare || widget || challengeTitle) return { accessKind: 'challenge', ...(cloudflare ? { provider: 'cloudflare' } : {}) };
   if (/^(?:login\b|sign in\b|access denied\b|登录|ログイン)/i.test(title) || /<[^>]+\bid\s*=\s*["']login-form["']/i.test(sample)) return { accessKind: 'restricted' };
   return null;
@@ -409,6 +410,7 @@ function sourceFrom(value) {
   if (!source) problem('INVALID_SOURCE', '请先选择或导入书源。');
   const normalized = normalizeSource(source);
   if (!normalized.compatibility.supported) problem('UNSUPPORTED_SOURCE', normalized.compatibility.issues.join(' '), 422, { compatibility: normalized.compatibility });
+  if (normalized.transport === 'browser') problem('BROWSER_REQUIRED', '此书源需要安装并连接浏览器助手，请使用网站的浏览器辅助入口。', 409);
   return normalized;
 }
 
@@ -467,7 +469,7 @@ function htmlHelpers() {
       if (charset && !/^utf-?8$/i.test(charset)) problem('UNSUPPORTED_ENCODING', '网站未使用 UTF-8 编码，当前自动识别暂不支持此字符编码。', 422);
       return result;
     },
-    validatePublicUrl, normalizeContent, validateChapterContent, SourceError,
+    validatePublicUrl, normalizeContent, validateChapterContent, SourceError, rejectAccessPage, accessProblem,
   };
 }
 
@@ -771,14 +773,21 @@ export async function handleSourceApi(request, url = new URL(request.url), optio
       if (request.method !== 'GET') problem('METHOD_NOT_ALLOWED', '此接口仅支持 GET。', 405);
       return jsonResponse({ sources: getBuiltinSources() });
     }
-    if (!['import', 'discover', 'search', 'book', 'chapter', 'check'].includes(action)) problem('NOT_FOUND', '没有这个书源接口。', 404);
+    if (!['import', 'discover', 'search', 'book', 'chapter', 'check', 'browser'].includes(action)) problem('NOT_FOUND', '没有这个书源接口。', 404);
     if (request.method !== 'POST') problem('METHOD_NOT_ALLOWED', '此接口仅支持 POST。', 405);
     if (!request.headers.get('content-type')?.toLowerCase().includes('application/json')) problem('CONTENT_TYPE', '请使用 application/json 请求。', 415);
-    if (Number(request.headers.get('content-length')) > INPUT_LIMIT) problem('REQUEST_TOO_LARGE', '请求超过 650 KB。', 413);
-    const payload = parseJson(await readLimited(request, INPUT_LIMIT), '请求');
+    const inputLimit = action === 'browser' ? BROWSER_INPUT_LIMIT : INPUT_LIMIT;
+    const sizeMessage = action === 'browser' ? '浏览器读取请求超过8 MiB。' : '请求超过 650 KB。';
+    if (Number(request.headers.get('content-length')) > inputLimit) problem('REQUEST_TOO_LARGE', sizeMessage, 413);
+    const body = await readLimited(request, inputLimit).catch(error => {
+      if (error instanceof SourceError && error.code === 'RESPONSE_TOO_LARGE') problem('REQUEST_TOO_LARGE', sizeMessage, 413);
+      throw error;
+    });
+    const payload = parseJson(body, '请求');
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) problem('INVALID_REQUEST', '请求必须是 JSON 对象。');
     let result;
-    if (action === 'import') result = await importSources(payload, options);
+    if (action === 'browser') result = await parseBrowserRequest(payload, htmlHelpers(), options);
+    else if (action === 'import') result = await importSources(payload, options);
     else if (action === 'discover') result = await discoverSource(payload, options);
     else if (action === 'search') result = await searchBooks(payload.source, payload.query, payload.page ?? 1, options);
     else if (action === 'book') result = await getBook(payload.source, payload.bookUrl, options);

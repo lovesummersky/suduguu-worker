@@ -12,7 +12,7 @@ const COVERS = ['.item img', '#fmimg img', '.book-cover img', '.cover img', 'met
 const TOCS = ['#list', '#listmain', '#chapterlist', '#chapters', '.listmain', '.chapterlist', '.chapter-list', '.book-list', '.dir', '.catalog', '.catalogue', '.volume-list'];
 const CONTENTS = ['#content', '#chaptercontent', '#chapter-content', '.con', '.read-content', '.readcontent', '.chapter-content', '.chaptercontent', '.article-content', '.content_read', 'article'];
 const CHAPTER_TITLES = ['.submenu h1', '.bookname h1', '.reader-title', '.chapter-title', 'h1', 'h2'];
-const SOURCE_KEYS = new Set(['schemaVersion', 'id', 'name', 'type', 'baseUrl', 'sourceUrl', 'exampleBookUrl', 'sampleBookUrl', 'search', 'book', 'chapter', 'compatibility', 'enabled', 'originalFormat']);
+const SOURCE_KEYS = new Set(['schemaVersion', 'id', 'name', 'type', 'transport', 'baseUrl', 'sourceUrl', 'exampleBookUrl', 'sampleBookUrl', 'search', 'book', 'chapter', 'compatibility', 'enabled', 'originalFormat']);
 const NOTICE = '自动识别基于公开网页结构；站点改版后可能需要重新识别。首章验证不代表第 1、100、200 项或全书均已通过。';
 const SEARCH_LABEL = /^(?:搜索小说|搜索|站内搜索|搜书|search)$/i;
 const SEARCH_ENTRIES = new WeakMap();
@@ -58,6 +58,10 @@ export function normalizeHtmlSource(raw, helpers) {
     schemaVersion: 1, id: stableId(origin), name: text(raw.name, 120) || new URL(origin).hostname,
     type: 'html', baseUrl: origin, sourceUrl: origin, originalFormat: 'HTML',
   };
+  if (raw.transport !== undefined) {
+    if (raw.transport !== 'browser') fail(helpers, 'INVALID_SOURCE', 'HTML transport 只接受 browser，或省略此字段使用服务器读取。', 400);
+    source.transport = 'browser';
+  }
   if (raw.id === 'sudugu520' && origin === 'https://www.sudugu520.com') source.id = raw.id;
   onlyKeys(raw.book, new Set(['title', 'author', 'description', 'cover', 'chapters']), helpers, 'book');
   source.book = {};
@@ -65,12 +69,13 @@ export function normalizeHtmlSource(raw, helpers) {
     const rule = selector(raw.book[key], helpers, `book.${key}`, !['title', 'chapters'].includes(key));
     if (rule) source.book[key] = rule;
   }
-  onlyKeys(raw.chapter, new Set(['title', 'content', 'nextPage']), helpers, 'chapter');
+  onlyKeys(raw.chapter, new Set(['title', 'content', 'nextPage', 'exclude']), helpers, 'chapter');
   source.chapter = {
     title: selector(raw.chapter.title, helpers, 'chapter.title'),
     content: selector(raw.chapter.content, helpers, 'chapter.content'),
   };
   if (raw.chapter.nextPage) source.chapter.nextPage = selector(raw.chapter.nextPage, helpers, 'chapter.nextPage');
+  if (raw.chapter.exclude) source.chapter.exclude = selector(raw.chapter.exclude, helpers, 'chapter.exclude');
   source.search = null;
   if (raw.search != null) {
     onlyKeys(raw.search, new Set(['url', 'links']), helpers, 'search');
@@ -90,6 +95,10 @@ export function normalizeHtmlSource(raw, helpers) {
       '支持可核验页码与作品身份的 p-N.html 目录分页，最多 12 页、10000 项；单章分页最多 12 页，取不全时直接报错。', NOTICE],
   };
   if (!source.search) source.compatibility.limitations.unshift('未识别可验证的 GET 搜索，可直接填写作品链接打开。');
+  if (source.transport === 'browser') {
+    source.compatibility.mode = 'browser-html';
+    source.compatibility.limitations.unshift('需要在同一桌面浏览器安装并连接浏览器助手；目录和正文来自浏览器页面快照，服务器只解析和检测。');
+  }
   if (typeof raw.enabled === 'boolean') source.enabled = raw.enabled;
   return source;
 }
@@ -116,9 +125,10 @@ function documentFor(result, helpers) {
   const title = document.querySelector('title')?.textContent || '';
   const cloudflare = document.querySelector('script[src*="/cdn-cgi/challenge"],iframe[src*="/cdn-cgi/challenge"],form[action*="/cdn-cgi/challenge"],[id^="cf-chl-"]');
   const challenge = cloudflare || document.querySelector('.g-recaptcha,.hcaptcha,.h-captcha,.turnstile-wrapper');
-  if (/^(?:just a moment\b|access denied\b|captcha\b|attention required\b|login\b|sign in\b|登录|ログイン|人机验证|访问验证|security verification\b|verify you are human\b)/i.test(title.trim()) || challenge) {
+  const chineseChallenge = /^(?:请稍候|正在进行安全验证)[.…。\s]*$/.test(title.trim());
+  if (/^(?:just a moment\b|access denied\b|captcha\b|attention required\b|login\b|sign in\b|登录|ログイン|人机验证|访问验证|security verification\b|verify you are human\b)/i.test(title.trim()) || challenge || chineseChallenge) {
     fail(helpers, 'ACCESS_RESTRICTED', '网站返回登录或访问验证页面，无法自动生成可阅读书源。', 502,
-      { accessUrl: result.url, upstreamStatus: result.status || 200, accessKind: challenge || /^(?:just a moment|captcha|attention required|人机验证|访问验证|security verification|verify you are human)/i.test(title.trim()) ? 'challenge' : 'restricted', ...(cloudflare ? { provider: 'cloudflare' } : {}) });
+      { accessUrl: result.url, upstreamStatus: result.status || 200, accessKind: challenge || chineseChallenge || /^(?:just a moment|captcha|attention required|人机验证|访问验证|security verification|verify you are human)/i.test(title.trim()) ? 'challenge' : 'restricted', ...(cloudflare ? { provider: 'cloudflare' } : {}) });
   }
   if (/\b(?:401|403|404|429|500|502|503|504)\b|bad gateway|service unavailable|not found|页面不存在|网站维护/i.test(title)) {
     fail(helpers, 'UPSTREAM_ERROR', '网站返回错误页面，未将其作为作品内容。', 502);
@@ -141,10 +151,11 @@ async function pageAt(input, source, helpers, options) {
   return { document: documentFor(result, helpers), url: finalUrl };
 }
 
-function nodeText(node, helpers, max = 3000) {
+function nodeText(node, helpers, max = 3000, exclude) {
   if (!node) return '';
   if (node.tagName === 'META') return helpers.normalizeContent(`<div>${node.getAttribute('content') || ''}</div>`).slice(0, max).trim();
   const clone = node.cloneNode(true);
+  if (exclude) clone.querySelectorAll(exclude).forEach(child => child.remove());
   clone.querySelectorAll('script,style,noscript,template,iframe,form,nav,footer,button,input,select,textarea').forEach(child => child.remove());
   // Force HTML normalization even when the only child is an image or another
   // inline element; its serialized tag must never count as prose or a title.
@@ -340,7 +351,7 @@ export async function getHtmlChapter(raw, input, helpers, options = {}) {
     title ||= pageTitle;
     const node = document.querySelector(source.chapter.content);
     if (!node || /^(?:BODY|HTML)$/.test(node.tagName)) fail(helpers, 'UNRECOGNIZED_CONTENT', '没有匹配到独立正文区域，请重新识别网站。');
-    const content = nodeText(node, helpers, 1_500_000);
+    const content = nodeText(node, helpers, 1_500_000, source.chapter.exclude);
     if (!content) fail(helpers, 'EMPTY_CONTENT', '正文区域为空，可能依赖脚本渲染或访问权限。');
     const pageValidation = helpers.validateChapterContent(content);
     if (pageValidation.issues.some(issue => ['ACCESS_PAGE', 'ERROR_PAGE'].includes(issue.code))) fail(helpers, 'ACCESS_RESTRICTED', '正文返回登录、验证或错误提示。', 502);

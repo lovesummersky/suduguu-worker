@@ -133,6 +133,10 @@ export const sourcesClient = String.raw`
     state.tasks.delete(name);
   }
   async function api(endpoint, data, parentSignal) {
+    if (data && data.source && data.source.transport === 'browser' && ['search', 'book', 'chapter'].includes(endpoint)) {
+      if (!window.SlowBrowser) { const error = new Error('浏览器助手脚本未加载，请刷新页面后重试。'); error.code = 'BROWSER_NOT_INSTALLED'; throw error; }
+      return window.SlowBrowser.read(endpoint, data, parentSignal);
+    }
     const requestBody = data === undefined ? undefined : JSON.stringify(data);
     if (requestBody !== undefined && new Blob([requestBody]).size > INPUT_LIMIT) {
       const sizeError = new Error('请求 JSON（含封装字段）超过 650,000 字节，请缩小或拆分配置后导入。');
@@ -181,13 +185,22 @@ export const sourcesClient = String.raw`
     clearAccessRecovery(id);
   }
   function accessRecovery(id, error, fallbackUrl, retry, isValid) {
+    if (error && ['BROWSER_REQUIRED', 'BROWSER_NOT_INSTALLED', 'BROWSER_DISCONNECTED', 'BROWSER_NOT_READY', 'BROWSER_TIMEOUT'].includes(error.code)) {
+      const panel = el('section', 'access-recovery');
+      panel.append(el('strong', '', '需要连接浏览器助手'), el('p', '', '使用本页上方的69书吧浏览器助手，在当前浏览器安装、连接后重试。每个新开的作品页面需要单独连接。'));
+      panel.append(button('查看安装与连接', 'button button-secondary', showBrowserAssist), button('连接后重试', 'button button-secondary', async () => {
+        if (isValid && !isValid()) return;
+        try { await connectBrowserHelper(false); if (!isValid || isValid()) retry(); } catch (_) { showBrowserAssist(); }
+      }));
+      $(id).append(panel); return;
+    }
     if (!error || error.code !== 'ACCESS_RESTRICTED') return;
     clearAccessRecovery(id);
     const panel = el('section', 'access-recovery');
     panel.setAttribute('aria-label', '访问受限处理');
     const challenge = error.details && error.details.accessKind === 'challenge';
     panel.append(el('strong', '', challenge ? '检测到网站访问验证' : '原网站限制了这次访问'));
-    panel.append(el('p', '', '请在原网站完成验证或登录。原站允许浏览器访问后，本站仍需重新检查服务器能否读取；连续受限时可以直接在原站阅读。'));
+    panel.append(el('p', '', '请先查看原站能否正常打开。浏览器能访问时，服务器仍可能受到限制；69书吧可尝试本页的浏览器辅助读取。返回重试后仍受限的，可以在原站继续阅读。'));
     const context = { panel, armed: false, left: false, retry, isValid };
     const actions = el('div', 'access-actions');
     let originalUrl = '';
@@ -208,6 +221,7 @@ export const sourcesClient = String.raw`
       panel.append(label);
     }
     const retryButton = button('重新检测', 'button button-secondary access-retry', () => resumeAccess(id, context));
+    try { if (new URL(fallbackUrl).origin === 'https://www.69shuba.com') actions.append(button('浏览器辅助读取', 'button button-secondary', showBrowserAssist)); } catch (_) {}
     actions.append(retryButton); panel.append(actions);
     $(id).append(panel);
     accessRecoveries.set(id, context);
@@ -230,6 +244,44 @@ export const sourcesClient = String.raw`
     accessRecoveries.forEach((context, id) => {
       if (context.armed && context.left && context.checkbox && context.checkbox.checked) resumeAccess(id, context);
     });
+  }
+  function showBrowserAssist() {
+    if ($('import-dialog').open) $('import-dialog').close();
+    $('browser-assist').open = true;
+    $('browser-assist').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('browser-connect').focus();
+  }
+  function browserConnection(result) {
+    const connected = Boolean(result && result.connected);
+    $('browser-connection-badge').textContent = connected ? '已连接' : '未连接';
+    $('browser-disconnect').hidden = !connected;
+  }
+  async function connectBrowserHelper(addSource) {
+    $('browser-connect').disabled = true;
+    status('browser-assist-status', '正在连接当前浏览器中的69书吧标签…', 'loading');
+    try {
+      if (!window.SlowBrowser) { const error = new Error('浏览器助手脚本未加载，请刷新本站。'); error.code = 'BROWSER_NOT_INSTALLED'; throw error; }
+      await window.SlowBrowser.status();
+      const result = await window.SlowBrowser.connect();
+      if (!result.connected) throw new Error('助手没有建立连接，请确认原站标签正常打开。');
+      if (addSource !== false) {
+        const data = await api('browser', { operation: 'source' });
+        if (!data.source || data.source.transport !== 'browser' || !isSupported(data.source)) throw new Error('未取得有效的69书吧浏览器书源。');
+        mergeSources([data.source], false);
+        const source = getSource(keyFor(data.source));
+        source._enabled = true; saveSources(); renderSources();
+        $('search-source').value = source._key;
+        toast('已添加69书吧浏览器书源。可打开示例或粘贴原站作品链接。');
+      }
+      browserConnection(result);
+      status('browser-assist-status', '已连接。请保留原站标签页；在书源卡片打开示例作品，或选择此书源后粘贴69书吧作品链接。连接成功仅代表助手可用，章节是否可读需实际读取或检测。', 'success');
+      return result;
+    } catch (error) {
+      browserConnection(null);
+      $('browser-assist').open = true;
+      status('browser-assist-status', errorText(error), 'error');
+      throw error;
+    } finally { $('browser-connect').disabled = false; }
   }
   window.addEventListener('blur', markAccessAway);
   window.addEventListener('focus', resumeAccessOnReturn);
@@ -334,7 +386,7 @@ export const sourcesClient = String.raw`
       const title = el('div', 'source-card-title');
       title.append(el('h3', '', sourceName(source)));
       if (source._builtin) title.append(el('span', 'badge', '内置'));
-      const modeLabel = source.type === 'jiuxiao' ? '玄幻 / 仙侠分类' : source.type === 'github-catalog' ? 'GitHub 古典小说' : source.type === 'huaben' ? '公开免费章节' : source.type === 'pixiv' ? '小说适配' : source.type === 'html' ? '网页书源' : '声明式 JSON';
+      const modeLabel = source.transport === 'browser' ? '浏览器辅助 · 需连接' : source.type === 'jiuxiao' ? '玄幻 / 仙侠分类' : source.type === 'github-catalog' ? 'GitHub 古典小说' : source.type === 'huaben' ? '公开免费章节' : source.type === 'pixiv' ? '小说适配' : source.type === 'html' ? '网页书源' : '声明式 JSON';
       title.append(el('span', 'badge ' + (compatible ? 'good' : 'warn'), compatible ? modeLabel : '暂不兼容'));
       titleBlock.append(title, el('p', 'source-url', source.baseUrl || source.bookSourceUrl || source.url || '未提供地址'));
       const toggle = el('label', 'toggle');
@@ -630,6 +682,7 @@ export const sourcesClient = String.raw`
     const overview = el('section', 'book-overview');
     overview.append(el('p', 'eyebrow', sourceName(active.source)), el('h2', '', book.title || '未命名作品'), el('p', 'book-author', book.author || '作者未提供'), el('p', '', book.description || '暂无作品简介。'));
     if (book.notice) overview.append(el('p', 'field-help', book.notice));
+    if (active.source.transport === 'browser') overview.append(el('p', 'field-help', '本次目录与正文由浏览器助手读取；服务器解析收到的页面并核验字符，不代表服务器可以直接访问原站。'));
     const actions = el('div', 'book-actions');
     const start = button('从第一章读起 ↗', 'button button-primary', () => openChapter(0)); start.disabled = !chapters.length;
     actions.append(start, button('检测此作品', 'button button-secondary', () => prepareCheck(active.source, active.bookUrl, true)));
@@ -923,6 +976,17 @@ export const sourcesClient = String.raw`
   $('check-form').addEventListener('submit', runCheck);
   $('check-cancel').addEventListener('click', () => cancelCheck('你已停止本次检测，尚未完成的章节不能算作通过。'));
   window.addEventListener('pagehide', () => state.tasks.forEach((controller) => controller.abort()));
+  $('browser-connect').addEventListener('click', () => { connectBrowserHelper(true).catch(() => {}); });
+  $('browser-disconnect').addEventListener('click', async () => {
+    try {
+      await window.SlowBrowser.disconnect();
+      state.tasks.forEach((controller) => controller.abort());
+      if (state.checking) cancelCheck('浏览器助手已断开，未完成章节不能计为通过。');
+      browserConnection(null);
+      status('browser-assist-status', '本页已断开浏览器助手。再次读取时请重新连接。');
+    } catch (error) { status('browser-assist-status', errorText(error), 'error'); }
+  });
+  if (window.SlowBrowser) window.SlowBrowser.status().then(browserConnection).catch(() => {});
   loadSaved();
   renderSources();
   $('search-results').append(emptyState('下一段故事，从一个关键词开始。', '选择书源，输入书名、作者或关键词。也可以直接打开作品链接。'));
