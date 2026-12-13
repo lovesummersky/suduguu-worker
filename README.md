@@ -1,5 +1,7 @@
 # 慢读 · Cloudflare Worker 小说阅读站
 
+墨阅界面的独立 Workers 版本已发布到 [moyue-reader.summer-f86.workers.dev](https://moyue-reader.summer-f86.workers.dev/)。代码和部署说明位于 [moyue/](./moyue/README.md)，使用独立的 SQLite Durable Object 保存私人书源、书架、进度和任务。下文介绍原慢读站；两个站点使用各自的数据空间。
+
 一个可直接部署到 Cloudflare Workers 的中文阅读网站。首页直接进入真实玄幻／修仙找书，支持作品目录、正文阅读和质量检测；`/sources` 用于管理内置与自定义书源。原阅读界面保留在明确标注的 `/demo` 功能演示页。显示设置与书源配置保存在当前浏览器，演示页的书架和阅读记录也只保存在本机。
 
 ## 69书吧浏览器辅助读取

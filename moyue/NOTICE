@@ -1,0 +1,13 @@
+墨阅 Cloudflare Workers adaptation
+
+The interface files under public/ are adapted from the user-provided archive
+moyue-site-deep-20261213.zip (Novel Source Library / 墨阅).
+
+This Worker uses the source adapters in the parent repository. It does not
+bundle or execute the original archive's dsh-novel Node engine. Its original
+NOTICE and Apache-2.0 engine license are retained under licenses/ solely to
+preserve the supplied provenance and license material.
+
+See ../THIRD_PARTY_NOTICES.md for the source-adapter and LinkeDOM notices.
+Book source configurations and linked content belong to their respective
+authors and sites. Importing a source does not imply ownership or availability.

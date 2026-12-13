@@ -1,0 +1,23 @@
+name = "moyue-reader"
+main = "src/index.js"
+compatibility_date = "2026-12-13"
+account_id = "f86bfd469b5ee73028903cb859972d14"
+workers_dev = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "none"
+not_found_handling = "none"
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "LIBRARY"
+class_name = "MoyueLibrary"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MoyueLibrary"]
+
+[observability]
+enabled = true

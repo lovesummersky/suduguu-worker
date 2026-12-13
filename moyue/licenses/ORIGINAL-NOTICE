@@ -1,0 +1,11 @@
+墨阅 / Novel Source Library
+
+This project integrates the Legado-compatible rule engine from dsh-novel.
+Copyright (c) the dsh-novel contributors. Licensed under the Apache License, Version 2.0.
+Upstream: https://github.com/xrn1997/dsh-novel
+Pinned commit: 990f67eef7d16fd8b84517d8bfb517c8164801ea
+The upstream LICENSE and NOTICE, when supplied, are retained under vendor/dsh-novel.
+Engine integration is in src/engine-entry.ts; the upstream source is unmodified.
+
+Book source configurations and linked content belong to their respective authors and sites.
+Collections are fetched on demand from their original public URLs; importing does not imply ownership or a guarantee of availability.
