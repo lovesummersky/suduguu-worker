@@ -10,7 +10,7 @@ function environment() {
   const calls = { assets: [], names: [], api: [] };
   return {
     calls,
-    ASSETS: { async fetch(req) { calls.assets.push(req); return new Response(req.method === 'HEAD' ? null : '<html>墨阅</html>', { headers: { 'Content-Type': 'text/html' } }); } },
+    ASSETS: { async fetch(req) { calls.assets.push(req); return new Response(req.method === 'HEAD' ? null : '<html><head><style id="reader-dynamic-style" nonce="__MOYUE_STYLE_NONCE__"></style></head><body>墨阅</body></html>', { headers: { 'Content-Type': 'text/html' } }); } },
     LIBRARY: {
       idFromName(name) { calls.names.push(name); return name; },
       get(id) { return { async fetch(req) { calls.api.push({ id, request: req, body: await req.text() }); return Response.json({ sources: [], id: 'safe-source-id' }); } }; },
@@ -26,9 +26,30 @@ test('health and static pages do not allocate private storage or session cookies
     assert.equal(response.headers.get('Set-Cookie'), null);
     assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
     assert.match(response.headers.get('Content-Security-Policy'), /script-src 'self'/);
+    if (path !== '/api/health') {
+      const csp = response.headers.get('Content-Security-Policy');
+      const nonce = csp.match(/style-src 'self' 'nonce-([a-f0-9]{32})'/)?.[1];
+      const html = await response.text();
+      assert.ok(nonce, 'document CSP should authorize a cryptographic style nonce');
+      assert.ok(html.includes(`nonce="${nonce}"`), 'document nonce must match the CSP');
+      assert.doesNotMatch(html, /__MOYUE_STYLE_NONCE__/);
+      assert.match(csp, /style-src-attr 'none'/);
+      assert.equal(response.headers.get('Cache-Control'), 'no-cache');
+    }
   }
   assert.deepEqual(env.calls.names, []);
   assert.deepEqual(env.calls.assets.map(req => new URL(req.url).pathname), ['/index.html', '/index.html', '/index.html']);
+});
+
+test('document nonces change per request and conditional headers are not forwarded to assets', async () => {
+  const env = environment();
+  const first = await worker.fetch(request('/', { headers: { 'If-None-Match': 'old-etag' } }), env);
+  const firstNonce = first.headers.get('Content-Security-Policy').match(/nonce-([a-f0-9]{32})/)?.[1];
+  const second = await worker.fetch(request('/book'), env);
+  const secondNonce = second.headers.get('Content-Security-Policy').match(/nonce-([a-f0-9]{32})/)?.[1];
+  assert.ok(firstNonce && secondNonce);
+  assert.notEqual(firstNonce, secondNonce);
+  assert.equal(env.calls.assets[0].headers.get('If-None-Match'), null);
 });
 
 test('session creates a secret secure cookie but never sends its value in JSON', async () => {

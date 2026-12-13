@@ -13,15 +13,25 @@
     get(key, fallback = null) { try { const value = localStorage.getItem('moyue.' + key); return value === null ? fallback : JSON.parse(value); } catch { return fallback; } },
     set(key, value) { try { localStorage.setItem('moyue.' + key, JSON.stringify(value)); } catch { /* Reading remains available when storage is full or disabled. */ } }
   };
+  function normalizeReaderPalette(value) {
+    if (!value || typeof value !== 'object' || !/^#[0-9a-f]{6}$/i.test(value.background || '') || !/^#[0-9a-f]{6}$/i.test(value.text || '')) return null;
+    return { background: value.background, text: value.text };
+  }
+  const READER_PALETTES = {
+    paper: { background: '#f4eedf', text: '#443d31' },
+    white: { background: '#ffffff', text: '#303431' },
+    green: { background: '#e8efe4', text: '#344435' },
+    night: { background: '#202c24', text: '#d5dfd1' }
+  };
   const state = {
     route: 'home', routeVersion: 0, routeController: null, sessionPromise: null,
     sources: [], stats: null, collections: [], selected: new Set(), sourcePage: 0, sourceLoaded: false, sourceError: '', sourceRequest: 0, sourceController: null,
     library: [], libraryLoaded: false, libraryError: '', libraryPromise: null,
     jobs: new Map(), watched: new Set(), handled: new Set(), jobsLoaded: false, jobsError: '', jobsPromise: null, sourceJobIds: [],
-    searchId: null, searchQuery: '', searchCount: 0, searchRendered: new Set(), searchSignature: '', searchScopeInitialized: false, searchScopeChosen: false,
-    books: new Map(), toc: new Map(), currentBookId: null, currentIndex: 0, downloadBook: null, importTab: 'collection',
+    searchId: null, searchQuery: '', searchCount: 0, searchRendered: new Set(), searchSignature: '',
+    books: new Map(), toc: new Map(), currentBookId: null, currentIndex: 0, downloadBook: null, importTab: 'collection', importPending: false,
     pollTimer: null, polling: false, pollController: null, pollVersion: 0, pollErrors: new Set(),
-    theme: storage.get('theme', 'light') === 'dark' ? 'dark' : 'light', fontSize: 20, progress: storage.get('progress', {})
+    theme: storage.get('theme', 'light') === 'dark' ? 'dark' : 'light', readerPalette: normalizeReaderPalette(storage.get('readerPalette')), readerColorPanelPosition: null, fontSize: 20, progress: storage.get('progress', {})
   };
   const savedSize = Number(storage.get('fontSize', 20));
   state.fontSize = Number.isFinite(savedSize) ? Math.min(32, Math.max(16, Math.round(savedSize / 2) * 2)) : 20;
@@ -161,6 +171,71 @@
       const use = node.querySelector('use'); if (use) use.setAttribute('href', state.theme === 'dark' ? '#i-sun' : '#i-moon');
     });
     document.querySelector('meta[name="theme-color"]').content = state.theme === 'dark' ? '#17211e' : '#f5f5ef';
+    applyReaderPalette();
+  }
+  function defaultReaderPalette() {
+    return state.theme === 'dark' ? READER_PALETTES.night : { background: '#fffefa', text: '#3d4539' };
+  }
+  function applyReaderPalette() {
+    const palette = state.readerPalette;
+    document.body.classList.toggle('reader-custom-palette', Boolean(palette));
+    const rules = [];
+    if (palette) {
+      rules.push(`body.reader-custom-palette .reader-paper { --reader-page-background: ${palette.background}; --reader-page-text: ${palette.text}; background: var(--reader-page-background); color: var(--reader-page-text); }`);
+      rules.push('body.reader-custom-palette .chapter-content { color: var(--reader-page-text); }');
+    }
+    if (state.readerColorPanelPosition) {
+      const position = state.readerColorPanelPosition;
+      rules.push(`#reader-color-panel { top: ${position.top}px; left: ${position.left}px; right: auto; max-height: ${position.maxHeight}px; }`);
+    }
+    const dynamicStyle = $('reader-dynamic-style');
+    if (dynamicStyle) dynamicStyle.textContent = rules.join('\n');
+    const controls = palette || defaultReaderPalette();
+    $('reader-background-color').value = controls.background;
+    $('reader-text-color').value = controls.text;
+    document.querySelectorAll('[data-reader-palette]').forEach((node) => {
+      const preset = READER_PALETTES[node.dataset.readerPalette];
+      node.setAttribute('aria-pressed', String(Boolean(palette && preset && palette.background === preset.background && palette.text === preset.text)));
+    });
+  }
+  function saveReaderPalette(background, textColor, syncControls = true) {
+    const palette = normalizeReaderPalette({ background, text: textColor });
+    if (!palette) return;
+    state.readerPalette = palette;
+    storage.set('readerPalette', palette);
+    applyReaderPalette();
+    if (syncControls) {
+      $('reader-background-color').value = palette.background;
+      $('reader-text-color').value = palette.text;
+    }
+    document.querySelectorAll('[data-reader-palette]').forEach((node) => {
+      const preset = READER_PALETTES[node.dataset.readerPalette];
+      node.setAttribute('aria-pressed', String(Boolean(preset && palette.background === preset.background && palette.text === preset.text)));
+    });
+  }
+  function positionReaderColorPanel() {
+    const panel = $('reader-color-panel'); const button = $('reader-color-toggle');
+    const buttonRect = button.getBoundingClientRect(); const panelWidth = panel.offsetWidth;
+    const padding = 12; const gap = 8; const maxLeft = Math.max(padding, window.innerWidth - panelWidth - padding);
+    const left = Math.round(Math.max(padding, Math.min(buttonRect.right - panelWidth, maxLeft)));
+    const maxHeight = Math.max(160, window.innerHeight - padding * 2);
+    const panelHeight = Math.min(panel.scrollHeight, maxHeight);
+    const below = buttonRect.bottom + gap;
+    const top = Math.round(below + panelHeight <= window.innerHeight - padding ? below : Math.max(padding, buttonRect.top - panelHeight - gap));
+    state.readerColorPanelPosition = { left, top, maxHeight };
+    applyReaderPalette();
+  }
+  function toggleReaderColorPanel(open, restoreFocus = true) {
+    const visible = open ?? $('reader-color-panel').classList.contains('hidden');
+    show($('reader-color-panel'), visible);
+    $('reader-color-toggle').setAttribute('aria-expanded', String(visible));
+    if (visible) { positionReaderColorPanel(); $('reader-background-color').focus(); }
+    else { state.readerColorPanelPosition = null; applyReaderPalette(); if (restoreFocus) $('reader-color-toggle').focus(); }
+  }
+  function resetReaderPalette() {
+    state.readerPalette = null;
+    storage.set('readerPalette', null);
+    applyReaderPalette();
   }
   function applyFont() {
     for (let size = 16; size <= 32; size += 2) document.body.classList.toggle('reading-size-' + size, state.fontSize === size);
@@ -173,12 +248,31 @@
     catch (error) { dot.className = 'status-light error'; text('connection-text', '连接中断'); $('connection-error').querySelector('span').textContent = errorMessage(error); show($('connection-error')); }
   }
 
+  function searchHint(stats) {
+    if (!stats) return '正在读取书源状态…';
+    if (stats.total === 0) return '请先在书源管理中导入书源';
+    if (stats.enabled === 0) return '请先在书源管理中启用书源';
+    if ($('search-scope').value === 'verified') {
+      if ((stats.enabledVerified ?? stats.verified) === 0) return '当前范围内有 0 个书源，可切换到「全部启用书源」';
+      if (stats.enabledVerified === undefined) return '仅搜索已启用且通过验证的书源';
+      return '本次搜索 ' + count(stats.enabledVerified) + ' 个已启用且通过验证的书源';
+    }
+    return '已启用 ' + count(stats.enabled) + ' 个书源，验证前也可搜索';
+  }
   function renderStats() {
-    const stats = state.stats; text('stat-total', stats ? count(stats.total) : '—'); text('stat-verified', stats ? count(stats.verified) : '—'); text('stat-unchecked', stats ? count(stats.unchecked) : '—');
-    text('sidebar-verified', (stats ? count(stats.verified) : '—') + ' 个已验证书源'); text('nav-source-count', stats ? count(stats.total) : '—');
-    const scope = $('search-scope').value;
-    text('search-source-hint', stats ? scope === 'verified' ? '已验证 ' + count(stats.verified) + ' 个 · 仅搜索启用书源' : '当前搜索全部启用书源 · 已启用 ' + count(stats.enabled ?? state.sources.filter((source) => source.enabled).length) + ' 个' : '暂未读取到书源状态');
-    const cards = [['已收录书源', stats?.total, 'grid', ''], ['已验证可用', stats?.verified, 'shield', 'verified'], ['等待验证', stats?.unchecked, 'refresh', ''], ['验证失败 / 受限', stats ? Number(stats.failed || 0) + Number(stats.blocked || 0) + Number(stats.unsupported || 0) : undefined, 'info', 'failed']];
+    const stats = state.stats;
+    for (const key of ['total', 'enabled', 'verified', 'unchecked']) text('stat-' + key, count(stats?.[key]));
+    text('nav-source-count', count(stats?.total));
+    text('sidebar-imported', '已导入 ' + count(stats?.total) + ' 个书源');
+    text('sidebar-verified', '已启用 ' + count(stats?.enabled) + ' · 已验证 ' + count(stats?.verified));
+    text('search-source-hint', searchHint(stats));
+    const cards = [
+      ['已导入书源', stats?.total, 'grid', ''],
+      ['已启用', stats?.enabled, 'search', ''],
+      ['已验证', stats?.verified, 'shield', 'verified'],
+      ['待验证', stats?.unchecked, 'refresh', ''],
+      ['失败 / 受限 / 暂不支持', stats ? Number(stats.failed || 0) + Number(stats.blocked || 0) + Number(stats.unsupported || 0) : undefined, 'info', 'failed']
+    ];
     $('source-summary').replaceChildren(...cards.map(([label, value, symbol, type]) => { const card = el(type === 'verified' ? 'button' : 'div', 'summary-card ' + type); if (type === 'verified') { card.type = 'button'; card.dataset.testid = 'verified-evidence'; card.setAttribute('aria-controls', 'verification-explainer'); card.setAttribute('aria-expanded', String(!$('verification-explainer').classList.contains('hidden'))); card.addEventListener('click', () => { const visible = $('verification-explainer').classList.contains('hidden'); show($('verification-explainer'), visible); card.setAttribute('aria-expanded', String(visible)); }); } const copy = el('div'); copy.append(el('p', '', label), el('strong', '', value === undefined ? '—' : count(value))); card.append(copy, icon(symbol)); return card; }));
     $('check-all').disabled = !stats?.total;
   }
@@ -218,7 +312,21 @@
     const select = el('input'); select.type = 'checkbox'; select.checked = state.selected.has(source.id); select.dataset.testid = 'source-select'; select.dataset.focusKey = 'source-select-' + source.id; select.setAttribute('aria-label', '选择书源 ' + source.name);
     select.addEventListener('change', () => { select.checked ? state.selected.add(source.id) : state.selected.delete(source.id); updateSelection(); });
     const info = el('div', 'source-info'); const title = el('div', 'source-title-row'); title.append(el('h3', 'source-title', source.name || '未命名书源'));
-    if (Array.isArray(source.groups) && source.groups.length) { const groups = el('div', 'source-groups'); source.groups.slice(0, 3).forEach((group) => groups.append(el('span', 'source-group', group))); title.append(groups); }
+    const collections = Array.isArray(source.collections) && source.collections.length ? source.collections : [source.collection];
+    const groups = el('div', 'source-groups');
+    const seen = new Set();
+    const addTag = (name, isCollection) => {
+      if (typeof name !== 'string' || !name.trim()) return;
+      const key = name.trim().toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      const tag = el('span', 'source-group', name.trim());
+      if (isCollection) { tag.classList.add('source-collection'); tag.title = '来源合集'; }
+      groups.append(tag);
+    };
+    collections.forEach((name) => addTag(name, true));
+    if (Array.isArray(source.groups)) source.groups.slice(0, 3).forEach((name) => addTag(name, false));
+    if (groups.childElementCount) title.append(groups);
     info.append(title); const url = safeUrl(source.url);
     if (url) { const host = link(source.url, url, 'source-host'); host.target = '_blank'; host.rel = 'noopener noreferrer'; host.setAttribute('aria-label', '在新窗口打开书源 ' + source.name); info.append(host); } else info.append(el('span', 'source-host', source.url || '未提供地址'));
     if (source.statusDetail) info.append(el('p', 'source-detail', source.statusDetail));
@@ -229,10 +337,10 @@
     if (hasEvidence) { const parts = []; if (evidence.keyword) parts.push('关键词：' + evidence.keyword); if (evidence.bookTitle) parts.push('命中《' + evidence.bookTitle + '》'); if (evidence.chapterCount) parts.push(count(evidence.chapterCount) + ' 章目录'); if (evidence.chars) parts.push(count(evidence.chars) + ' 字正文'); if (parts.length) info.append(el('p', 'source-detail', parts.join(' · '))); }
     if (legacy) info.append(el('p', 'source-detail', '旧记录未按目录第1、100、200项且有效字符超过1000的标准检测，请重新验证。'));
     const compatibility = source.compatibility || source.raw?.compatibility;
-    if (compatibility?.supported === false || source.status === 'unsupported') info.append(el('p', 'source-detail compatibility-warning', '此规则暂不兼容：复杂 JavaScript、Java 规则不会在 Workers 中执行。'));
+    if (!source.statusDetail && (compatibility?.supported === false || source.status === 'unsupported')) info.append(el('p', 'source-detail compatibility-warning', '此规则暂不兼容：复杂 JavaScript、Java 规则不会在 Workers 中执行。'));
     if (source.transport === 'browser' || source.raw?.transport === 'browser' || source.status === 'blocked') info.append(newPageLink('使用原站浏览器助手查看访问受限书源', LEGACY_SITE, 'inline-link'));
-    [1, 100, 200].forEach((chapterNumber) => { const check = checks.find((item) => item.chapterNumber === chapterNumber && item.index === chapterNumber - 1); info.append(chapterCheckNode(source, chapterNumber, check, legacy)); });
     if (hasEvidence) {
+      [1, 100, 200].forEach((chapterNumber) => { const check = checks.find((item) => item.chapterNumber === chapterNumber && item.index === chapterNumber - 1); info.append(chapterCheckNode(source, chapterNumber, check, legacy)); });
       const details = el('details', 'evidence-details'); details.dataset.testid = 'source-evidence'; details.dataset.sourceId = source.id; details.dataset.evidenceKey = source.id + ':json';
       const summary = el('summary', '', '查看验证依据与原始 JSON'); summary.dataset.focusKey = 'source-evidence-' + source.id;
       details.append(summary, el('p', '', currentPolicy ? '验证方法：真实搜索、获取目录，固定抽验原目录第1、100、200项。三项均须正文正常且有效字符严格超过1000；缺项、失败或访问受限均不能通过。抽验不代表全书均可读，也不能保证字体在所有设备上相同。' : '旧记录未按当前标准检查，不能作为通过依据。以下保留原始 JSON，请重新验证。'), el('pre', '', JSON.stringify(evidence, null, 2))); info.append(details);
@@ -247,7 +355,7 @@
     const list = $('source-list');
     if (!state.sourceLoaded && !state.sourceError) { loading(list, '正在连接你的书源…'); return; }
     if (state.sourceError) { renderError(list, state.sourceError, () => loadSources()); return; }
-    if (!state.sources.length) { empty(list, { title: state.stats?.total ? '没有找到匹配的书源' : '还没有连接书源', description: state.stats?.total ? '调整名称或状态筛选，再试一次。' : '先导入一个合集，或添加自己的书源。验证后，就能开始寻找故事。', iconName: 'grid', actionText: state.stats?.total ? '清除筛选' : '导入书源', action: state.stats?.total ? () => { $('sources-filter').value = ''; $('sources-status').value = ''; loadSources(); } : openImport }); updateSelection(); return; }
+    if (!state.sources.length) { empty(list, { title: state.stats?.total ? '没有找到匹配的书源' : '还没有连接书源', description: state.stats?.total ? '调整书源名、合集名或状态筛选，再试一次。' : '导入一个合集，或添加自己的书源。启用后即可搜索。', iconName: 'grid', actionText: state.stats?.total ? '清除筛选' : '导入书源', action: state.stats?.total ? () => { $('sources-filter').value = ''; $('sources-status').value = ''; loadSources(); } : openImport }); updateSelection(); return; }
     const perPage = 50; const pages = Math.ceil(state.sources.length / perPage); state.sourcePage = Math.max(0, Math.min(state.sourcePage, pages - 1));
     const openEvidence = new Set([...list.querySelectorAll('.evidence-details[open]')].map((node) => node.dataset.evidenceKey));
     preserveFocus(list, () => {
@@ -266,7 +374,6 @@
       const payload = await api('/api/sources?' + params, { signal: state.sourceController.signal }); if (version !== state.sourceRequest) return;
       if (!Array.isArray(payload.sources)) throw new Error('书源列表格式无效');
       state.sources = payload.sources; state.stats = payload.stats || {}; state.collections = Array.isArray(payload.collections) ? payload.collections : []; state.sourceLoaded = true; state.sourceError = '';
-      if (!state.searchScopeInitialized) { state.searchScopeInitialized = true; if (!state.searchScopeChosen && Number(state.stats.verified) === 0) $('search-scope').value = 'all'; }
       renderStats(); renderSources(); renderCollections();
     } catch (error) { if (isAbort(error) || version !== state.sourceRequest) return; state.sourceError = errorMessage(error); renderSources(); if (!state.stats) text('search-source-hint', '书源读取失败，可前往书源管理重试'); }
   }
@@ -285,32 +392,78 @@
   function renderCollections() {
     const select = $('collection-select'); const previous = select.value; select.replaceChildren();
     if (!state.collections.length) { const option = el('option', '', state.sourceError ? '无法读取内置合集，请重新连接' : '暂时没有可用合集'); option.value = ''; select.append(option); select.disabled = true; }
-    else { select.disabled = false; state.collections.forEach((collection) => { const option = el('option', '', collection.name); option.value = collection.id; select.append(option); }); if (state.collections.some((item) => item.id === previous)) select.value = previous; }
+    else {
+      select.disabled = false;
+      state.collections.forEach((collection) => {
+        const hasCount = Number.isInteger(collection.count) && collection.count >= 0;
+        const label = hasCount ? collection.name + ' · 可导入 ' + count(collection.count) + ' 条' : collection.name;
+        const option = el('option', '', label);
+        option.value = collection.id || collection.url || '';
+        select.append(option);
+      });
+      if (state.collections.some((item) => (item.id || item.url) === previous)) select.value = previous;
+    }
     collectionDescription();
   }
-  function collectionDescription() { const collection = state.collections.find((item) => item.id === $('collection-select').value); text('collection-description', collection ? collection.description || '从 ' + collection.url + ' 获取书源。' : '也可以使用网址导入或粘贴 JSON 添加书源。'); }
+  function selectedCollection() {
+    return state.collections.find((item) => (item.id || item.url) === $('collection-select').value);
+  }
+  function canImportCollection(collection) {
+    return Boolean(collection?.id || collection?.url) && collection.importable !== false && collection.count !== 0;
+  }
+  function updateImportSubmit() {
+    const unavailable = state.importTab === 'collection' && !canImportCollection(selectedCollection());
+    $('import-submit').disabled = state.importPending || unavailable;
+    text('import-submit-label', unavailable ? '暂不可导入' : state.importTab === 'website' ? '生成并添加书源' : '开始导入');
+  }
+  function collectionDescription() {
+    const collection = selectedCollection();
+    const available = canImportCollection(collection);
+    updateImportSubmit();
+    show(document.querySelector('#import-collection-panel .inline-note'), available);
+    if (!collection) { text('collection-description', '也可以使用网址导入或粘贴 JSON 添加书源。'); return; }
+    const fallback = available ? '导入「' + collection.name + '」中的书源。' : '该合集暂时没有可导入的书源。';
+    text('collection-description', collection.description || fallback);
+    const homepage = safeUrl(collection.homepage);
+    const url = homepage || safeUrl(collection.url);
+    if (url) {
+      const sourceLink = newPageLink(homepage ? '查看发布页' : '查看书源文件', url, 'inline-link');
+      sourceLink.append(icon('external'));
+      $('collection-description').append(' ', sourceLink);
+    }
+  }
   function setImportTab(tab, focus = false) {
     state.importTab = tab;
     document.querySelectorAll('[data-import-tab]').forEach((node) => { const selected = node.dataset.importTab === tab; node.setAttribute('aria-selected', String(selected)); node.tabIndex = selected ? 0 : -1; if (selected && focus) node.focus(); });
     ['collection', 'website', 'url', 'json'].forEach((name) => show($('import-' + name + '-panel'), name === tab));
-    $('import-url').required = tab === 'url'; $('import-json').required = tab === 'json'; $('import-website').required = tab === 'website';
-    $('import-submit-label').textContent = tab === 'website' ? '生成并添加书源' : '开始导入';
+    for (const name of ['url', 'json', 'website']) {
+      const input = $('import-' + name);
+      input.required = tab === name;
+      input.disabled = tab !== name;
+    }
+    updateImportSubmit();
     show($('import-status'), false);
   }
-  function openImport() { renderCollections(); show($('import-status'), false); $('import-dialog').showModal(); }
+  function openImport() { renderCollections(); setImportTab(state.importTab); $('import-dialog').showModal(); }
   function formStatus(id, message, error = false) { const node = $(id); node.textContent = message; node.classList.toggle('error', error); show(node); }
   async function submitImport(event) {
-    event.preventDefault(); const submit = $('import-submit'); if (submit.disabled) return;
+    event.preventDefault();
+    if (state.importPending) return;
+    const tab = state.importTab;
     let body;
     try {
-      if (state.importTab === 'collection') { const collection = state.collections.find((item) => item.id === $('collection-select').value); if (!collection?.id) throw new Error('请选择一个可用的内置合集，或使用其他导入方式'); body = collection.url ? { url: collection.url } : { collectionId: collection.id }; }
-      else if (state.importTab === 'website') { const input = $('import-website').value.trim(); const url = safeUrl(input); if (!url || !input.startsWith('https://')) throw new Error('请输入以 https:// 开头的小说网站地址'); body = { url }; }
-      else if (state.importTab === 'url') { const url = safeUrl($('import-url').value.trim()); if (!url || !new RegExp('^https?://', 'i').test($('import-url').value.trim())) throw new Error('请输入以 http:// 或 https:// 开头的 JSON 地址'); body = { url }; }
+      if (tab === 'collection') {
+        const collection = selectedCollection();
+        if (!canImportCollection(collection)) return;
+        body = collection.id ? { collectionId: collection.id } : { url: collection.url };
+      }
+      else if (tab === 'website') { const input = $('import-website').value.trim(); const url = safeUrl(input); if (!url || !input.startsWith('https://')) throw new Error('请输入以 https:// 开头的小说网站地址'); body = { url }; }
+      else if (tab === 'url') { const url = safeUrl($('import-url').value.trim()); if (!url || !new RegExp('^https?://', 'i').test($('import-url').value.trim())) throw new Error('请输入以 http:// 或 https:// 开头的 JSON 地址'); body = { url }; }
       else { let json; try { json = JSON.parse($('import-json').value.trim().replace(/^﻿/, '')); } catch { throw new Error('JSON 格式无效，请检查引号、逗号和括号'); } if (!json || typeof json !== 'object') throw new Error('请粘贴书源对象或书源数组'); body = { json }; }
-      submit.disabled = true; formStatus('import-status', '正在创建导入任务…');
-      const job = await api(state.importTab === 'website' ? '/api/discover' : '/api/import', { method: 'POST', body }); registerJob(job, 'import'); $('import-dialog').close(); toast(state.importTab === 'website' ? '网站识别任务已开始，可在任务记录查看兼容结果' : '导入任务已开始，完成后将自动更新书源'); if (state.route !== 'sources') location.hash = '#sources';
+      state.importPending = true; updateImportSubmit(); formStatus('import-status', '正在创建导入任务…');
+      const job = await api(tab === 'website' ? '/api/discover' : '/api/import', { method: 'POST', body }); registerJob(job, 'import'); $('import-dialog').close(); toast(tab === 'website' ? '网站识别任务已开始，可在任务记录查看兼容结果' : '导入任务已开始，完成后将自动更新书源'); if (state.route !== 'sources') location.hash = '#sources';
     } catch (error) { formStatus('import-status', errorMessage(error), true); }
-    finally { submit.disabled = false; }
+    finally { state.importPending = false; updateImportSubmit(); }
   }
 
   function renderLibrary() {
@@ -470,13 +623,13 @@
       if (!state.searchRendered.size) results.replaceChildren();
       books.forEach((book) => { rememberBook(book); if (state.searchRendered.has(book.id)) return; state.searchRendered.add(book.id); results.append(bookCard(book)); });
     } else if (job.status === 'running') loading(results, '正在逐一搜索书源，结果会陆续出现在这里…');
-    else empty(results, { title: job.status === 'cancelled' ? '已停止这次搜索' : job.status === 'failed' ? '这次搜索暂未完成' : '暂时没有找到这本书', description: job.status === 'failed' ? job.message || '可以查看下方失败明细，或换一个关键词再试。' : '试试更简短的书名、作者，或在书源管理中启用更多已验证书源。', iconName: 'search', actionText: '管理书源', href: '#sources', error: job.status === 'failed' });
+    else empty(results, { title: job.status === 'cancelled' ? '已停止这次搜索' : job.status === 'failed' ? '这次搜索暂未完成' : '暂时没有找到这本书', description: job.status === 'failed' ? job.message || '可以查看下方失败明细，或换一个关键词再试。' : '试试更简短的书名、作者，或在书源管理中启用更多书源。', iconName: 'search', actionText: '管理书源', href: '#sources', error: job.status === 'failed' });
     state.searchCount = books.length; text('search-result-count', '(' + books.length + ')'); $('search-errors').replaceChildren(errorDetails(job.errors, '书源搜索失败明细'));
   }
   async function restoreSearch() {
     let saved; try { saved = JSON.parse(sessionStorage.getItem('moyue.search') || 'null'); } catch { return; }
     if (!saved?.id || typeof saved.query !== 'string') return;
-    state.searchId = saved.id; state.searchQuery = saved.query; $('search-input').value = saved.query; if (['verified', 'all'].includes(saved.scope)) { $('search-scope').value = saved.scope; state.searchScopeChosen = true; renderStats(); }
+    state.searchId = saved.id; state.searchQuery = saved.query; $('search-input').value = saved.query; if (['verified', 'all'].includes(saved.scope)) { $('search-scope').value = saved.scope; renderStats(); }
     try { const job = await api('/api/jobs/' + encodeURIComponent(saved.id)); state.jobs.set(job.id, job); if (job.status === 'running') state.watched.add(job.id); else state.handled.add(job.id); renderSearchJob(job); schedulePoll(); }
     catch { state.searchId = null; }
   }
@@ -586,6 +739,11 @@
   }
   async function renderRoute() {
     const route = parseRoute(); state.routeController?.abort(); state.routeController = new AbortController(); state.routeVersion++; state.route = route.name;
+    document.body.classList.toggle('reader-mode', route.name === 'read');
+    if (route.name !== 'read') {
+      show($('reader-toc'), false); $('reader-toc-toggle').setAttribute('aria-expanded', 'false');
+      show($('reader-color-panel'), false); $('reader-color-toggle').setAttribute('aria-expanded', 'false');
+    }
     document.querySelectorAll('.view').forEach((node) => show(node, node.id === 'view-' + route.name));
     document.querySelectorAll('[data-route]').forEach((node) => { const active = node.dataset.route === route.name || ['book', 'read'].includes(route.name) && node.dataset.route === 'library'; node.classList.toggle('active', active); if (active) node.setAttribute('aria-current', 'page'); else node.removeAttribute('aria-current'); });
     const names = { home: '发现好书', sources: '书源管理', library: '我的书架', downloads: '下载任务', book: '书籍详情', read: '沉浸阅读' }; text('page-location', names[route.name]); document.title = names[route.name] + ' · 墨阅'; window.scrollTo({ top: 0, behavior: 'instant' });
@@ -599,20 +757,37 @@
   }
 
   function setupEvents() {
-    $('search-form').addEventListener('submit', startSearch); $('search-scope').addEventListener('change', () => { state.searchScopeChosen = true; renderStats(); });
+    $('search-form').addEventListener('submit', startSearch); $('search-scope').addEventListener('change', renderStats);
     $('search-cancel').addEventListener('click', () => { if (state.searchId) { $('search-cancel').disabled = true; cancelJob(state.searchId); } });
     let filterTimer; $('sources-filter').addEventListener('input', () => { clearTimeout(filterTimer); state.sourcePage = 0; filterTimer = setTimeout(() => loadSources(), 260); });
     $('sources-status').addEventListener('change', () => { clearTimeout(filterTimer); state.sourcePage = 0; loadSources(); });
     $('select-all-sources').addEventListener('change', (event) => { const checked = event.target.checked; state.sources.slice(state.sourcePage * 50, (state.sourcePage + 1) * 50).forEach((source) => checked ? state.selected.add(source.id) : state.selected.delete(source.id)); renderSources(); });
-    $('jobs-filter').addEventListener('change', renderJobs); $('collection-select').addEventListener('change', collectionDescription); $('import-form').addEventListener('submit', submitImport); $('download-form').addEventListener('submit', submitDownload);
+    $('jobs-filter').addEventListener('change', renderJobs);
+    $('collection-select').addEventListener('change', () => { show($('import-status'), false); collectionDescription(); });
+    $('import-form').addEventListener('submit', submitImport); $('download-form').addEventListener('submit', submitDownload);
     document.querySelectorAll('input[name="download-mode"]').forEach((node) => node.addEventListener('change', updateDownloadMode));
     document.querySelectorAll('[data-import-tab]').forEach((node) => { node.addEventListener('click', () => setImportTab(node.dataset.importTab)); node.addEventListener('keydown', (event) => { const tabs = ['collection', 'website', 'url', 'json']; const current = tabs.indexOf(state.importTab); let next = current; if (event.key === 'ArrowRight') next = (current + 1) % tabs.length; else if (event.key === 'ArrowLeft') next = (current + tabs.length - 1) % tabs.length; else if (event.key === 'Home') next = 0; else if (event.key === 'End') next = tabs.length - 1; else return; event.preventDefault(); setImportTab(tabs[next], true); }); });
     $('reader-toc-toggle').addEventListener('click', () => toggleReaderToc()); $('reader-chapter-filter').addEventListener('input', renderReaderToc); $('font-minus').addEventListener('click', () => changeFont(-2)); $('font-plus').addEventListener('click', () => changeFont(2)); $('connection-state').addEventListener('click', checkHealth);
+    $('reader-color-toggle').addEventListener('click', () => toggleReaderColorPanel());
+    document.querySelectorAll('[data-reader-palette]').forEach((node) => node.addEventListener('click', () => {
+      const palette = READER_PALETTES[node.dataset.readerPalette];
+      if (palette) saveReaderPalette(palette.background, palette.text);
+    }));
+    $('reader-background-color').addEventListener('input', () => saveReaderPalette($('reader-background-color').value, $('reader-text-color').value, false));
+    $('reader-text-color').addEventListener('input', () => saveReaderPalette($('reader-background-color').value, $('reader-text-color').value, false));
+    $('reader-color-reset').addEventListener('click', resetReaderPalette);
+    const repositionReaderColorPanel = () => { if (!$('reader-color-panel').classList.contains('hidden')) positionReaderColorPanel(); };
+    window.addEventListener('resize', repositionReaderColorPanel);
+    window.addEventListener('scroll', repositionReaderColorPanel, true);
+    document.addEventListener('click', (event) => {
+      if (!event.target.closest('.reader-color-wrap') && !$('reader-color-panel').classList.contains('hidden')) toggleReaderColorPanel(false, false);
+    });
     document.addEventListener('click', (event) => {
       const close = event.target.closest('[data-close-dialog]'); if (close) { $(close.dataset.closeDialog).close(); return; }
       const node = event.target.closest('[data-action]'); if (!node) return;
       const action = node.dataset.action;
       if (action === 'theme') { state.theme = state.theme === 'dark' ? 'light' : 'dark'; storage.set('theme', state.theme); applyTheme(); }
+      else if (action === 'reader-color-reset') resetReaderPalette();
       else if (action === 'open-import') openImport();
       else if (action === 'refresh-sources') loadSources();
       else if (action === 'check-selected') startCheck([...state.selected]);
@@ -626,6 +801,7 @@
     });
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !$('reader-toc').classList.contains('hidden')) toggleReaderToc(false);
+      if (event.key === 'Escape' && !$('reader-color-panel').classList.contains('hidden')) toggleReaderColorPanel(false);
       if (state.route !== 'read' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || document.querySelector('dialog[open]') || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(event.target.tagName) || event.target.isContentEditable) return;
       if (event.key === 'ArrowLeft' && !$('prev-chapter').disabled) { event.preventDefault(); $('prev-chapter').click(); }
       if (event.key === 'ArrowRight' && !$('next-chapter').disabled) { event.preventDefault(); $('next-chapter').click(); }

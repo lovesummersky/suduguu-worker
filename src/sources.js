@@ -2,6 +2,8 @@ import { getOpenLibrarySources, normalizeOpenLibrarySource, searchOpenLibrary, g
 import { getHuabenSource, normalizeHuabenSource, searchHuaben, getHuabenBook, getHuabenChapter } from './huaben.js';
 import { getJiuxiaoSource, normalizeJiuxiaoSource, searchJiuxiao, getJiuxiaoBook, getJiuxiaoChapter } from './jiuxiao.js';
 import { getLinpxSources, normalizeLinpxSource } from './linpx.js';
+import { normalizeLightNovelSource, searchLightNovel, getLightNovelBook, getLightNovelChapter } from './lightnovel.js';
+import { normalizeAuwxwSource, searchAuwxw, getAuwxwBook, getAuwxwChapter } from './auwxw.js';
 import { getSuduguSource, normalizeHtmlSource, discoverHtmlSource, searchHtmlBooks, getHtmlBook, getHtmlChapter } from './html-source.js';
 import { BROWSER_INPUT_LIMIT, parseBrowserRequest } from './browser-source.js';
 
@@ -313,6 +315,12 @@ export function normalizeSource(raw, provenance = '') {
   checkObject(raw);
   const linpx = normalizeLinpxSource(raw);
   if (linpx) return linpx;
+  const lightNovel = normalizeLightNovelSource(raw);
+  if (lightNovel) return lightNovel;
+  if (raw.type === 'lightnovel') problem('INVALID_SOURCE', '轻小说机翻机器人只支持原站公开接口。');
+  const auwxw = normalizeAuwxwSource(raw);
+  if (auwxw) return auwxw;
+  if (raw.type === 'auwxw') problem('INVALID_SOURCE', '哎呦文学只支持原站公开页面。');
   if (raw.type === 'html') return normalizeHtmlSource(raw, htmlHelpers());
   if (raw.type === 'github-catalog') {
     const source = normalizeOpenLibrarySource(raw);
@@ -449,6 +457,18 @@ function jiuxiaoHelpers() {
       rejectAccessPage(text, result.url, result.status);
       if (looksLikeErrorPage(text)) problem('INVALID_CONTENT', '九霄返回完整网页或服务错误页面，未将其作为作品内容。', 502);
       return text;
+    },
+    normalizeContent, validateChapterContent, SourceError,
+  };
+}
+
+function lightNovelHelpers() {
+  return {
+    fetchText: async (url, options) => {
+      const result = await safeFetch(url, options, { origin: 'https://n.novelia.cc' });
+      if (result.url !== url) problem('UNSAFE_URL', '轻小说接口返回了其他地址。', 502);
+      rejectAccessPage(result.text, result.url, result.status);
+      return result.text;
     },
     normalizeContent, validateChapterContent, SourceError,
   };
@@ -665,6 +685,8 @@ export async function searchBooks(sourceInput, query, page = 1, options = {}) {
   if (source.type === 'github-catalog') return searchOpenLibrary(source, query, page);
   if (source.type === 'huaben') return searchHuaben(source, query, page, huabenHelpers(), options);
   if (source.type === 'jiuxiao') return searchJiuxiao(source, query, page, jiuxiaoHelpers(), options);
+  if (source.type === 'lightnovel') return searchLightNovel(source, query, page, lightNovelHelpers(), options);
+  if (source.type === 'auwxw') return searchAuwxw(source, query, page, htmlHelpers(), options);
   if (source.type === 'html') return searchHtmlBooks(source, query, page, htmlHelpers(), options);
   if (source.type === 'pixiv') {
     if (/^(?:https:\/\/|\d+$)/i.test(query)) {
@@ -697,6 +719,8 @@ export async function getBook(sourceInput, bookUrl, options = {}) {
   if (source.type === 'github-catalog') return getOpenLibraryBook(source, bookUrl, openLibraryHelpers(), options);
   if (source.type === 'huaben') return getHuabenBook(source, bookUrl, huabenHelpers(), options);
   if (source.type === 'jiuxiao') return getJiuxiaoBook(source, bookUrl, jiuxiaoHelpers(), options);
+  if (source.type === 'lightnovel') return getLightNovelBook(source, bookUrl, lightNovelHelpers(), options);
+  if (source.type === 'auwxw') return getAuwxwBook(source, bookUrl, htmlHelpers(), options);
   if (source.type === 'html') return getHtmlBook(source, bookUrl, htmlHelpers(), options);
   if (source.type === 'pixiv') return { book: await getPixivBook(bookUrl, options) };
   bookUrl = sourceLink(bookUrl, source);
@@ -718,6 +742,8 @@ export async function getChapter(sourceInput, chapterUrl, options = {}) {
   if (source.type === 'github-catalog') return getOpenLibraryChapter(source, chapterUrl, openLibraryHelpers(), options);
   if (source.type === 'huaben') return getHuabenChapter(source, chapterUrl, huabenHelpers(), options);
   if (source.type === 'jiuxiao') return getJiuxiaoChapter(source, chapterUrl, jiuxiaoHelpers(), options);
+  if (source.type === 'lightnovel') return getLightNovelChapter(source, chapterUrl, lightNovelHelpers(), options);
+  if (source.type === 'auwxw') return getAuwxwChapter(source, chapterUrl, htmlHelpers(), options);
   if (source.type === 'html') return getHtmlChapter(source, chapterUrl, htmlHelpers(), options);
   if (source.type === 'pixiv') {
     const reference = parsePixivReference(chapterUrl);

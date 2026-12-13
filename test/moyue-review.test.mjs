@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MoyueLibrary } from '../moyue/src/library.js';
+import { MoyueLibrary, SCHEMA_VERSION } from '../moyue/src/library.js';
 
 const clone = value => value === undefined ? undefined : structuredClone(value);
 class ReviewStorage {
-  constructor() { this.data = new Map([['schema', 1]]); this.offline = false; this.afterPut = null; }
+  constructor() { this.data = new Map([['schema', SCHEMA_VERSION]]); this.offline = false; this.afterPut = null; }
   guard() { if (this.offline) throw new Error('simulated process loss'); }
   async get(key) { this.guard(); return clone(this.data.get(key)); }
   async put(key, value) {

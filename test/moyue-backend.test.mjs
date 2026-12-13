@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MoyueLibrary, VALIDATION_POLICY, LIMITS } from '../moyue/src/library.js';
+import { getBuiltinSources } from '../src/sources.js';
 
 class Storage {
   constructor() { this.data = new Map(); this.nextAlarm = null; this.transactionTail = Promise.resolve(); }
@@ -91,6 +92,88 @@ test('builtin sources start unchecked or unsupported; no fake verified evidence'
   assert.equal(data.stats.verified, 0);
   assert.ok(data.sources.some(s => s.status === 'unsupported'));
   assert.ok(data.sources.every(s => !s.raw));
+});
+
+test('v1 libraries receive missing readers once without losing custom rules, disabled sources, evidence or progress', async () => {
+  const storage = new Storage();
+  const state = create(storage);
+  await state.library.ready;
+  const customId = await addSource(state);
+  const original = new Set(getBuiltinSources().map(s => s.id));
+  for (const [key, saved] of await storage.list({ prefix: 'source:' })) {
+    if (!original.has(saved.id) && saved.id !== customId) await storage.delete(key);
+  }
+  const before = await storage.get('source:sudugu520');
+  before.enabled = false;
+  before.raw.name = '用户修改过的规则';
+  before.evidence = { policy: VALIDATION_POLICY, checks: [{ chapterNumber: 1, chars: 899 }] };
+  before.status = 'failed';
+  await storage.put('source:sudugu520', before);
+  await storage.put('book:saved', { sourceId: before.id, progress: 57, chapterCount: 250 });
+  await storage.put('schema', 1);
+  const upgraded = create(storage);
+  const { data } = await request(upgraded.library, '/api/sources');
+  assert.ok(data.sources.some(s => s.id === 'lightnovel-fishhawk' && s.enabled && s.status === 'unchecked'));
+  assert.ok(data.sources.some(s => s.id === 'auwxw-public' && s.enabled));
+  assert.ok(data.sources.some(s => s.id === customId));
+  assert.equal(data.stats.verified, 0);
+  assert.equal((await storage.get('book:saved')).progress, 57);
+  assert.deepEqual(await storage.get('source:sudugu520'), before);
+  const snapshot = structuredClone(storage.data);
+  await create(storage).library.ready;
+  assert.deepEqual(storage.data, snapshot);
+});
+
+test('a full v1 library keeps all 60 sources and can still be opened', async () => {
+  const storage = new Storage();
+  await storage.put('schema', 1);
+  for (let i = 0; i < LIMITS.sources; i++) await storage.put('source:custom' + i, { name: '自定义' + i, id: 'custom' + i, enabled: false, groups: [] });
+  const state = create(storage);
+  const { data } = await request(state.library, '/api/sources');
+  assert.equal(data.stats.total, LIMITS.sources);
+  assert.ok(data.sources.every(s => s.id.startsWith('custom')));
+});
+
+test('curated collections deduplicate by reader and do not replace a custom reader at a matching URL', async () => {
+  const state = create();
+  const { data: initial } = await request(state.library, '/api/sources');
+  const member = initial.sources.find(s => s.url === 'https://www.bqquge.org');
+  const saved = await state.storage.get('source:' + member.id);
+  saved.raw.chapter.content = '#custom-body';
+  saved.enabled = false;
+  await state.storage.put('source:' + member.id, saved);
+  await state.storage.put('book:keep', { sourceId: member.id, progress: 35 });
+  await state.storage.delete('source:auwxw-public');
+  const bundle = initial.collections.find(c => c.id === 'tickmao');
+  const viaUrl = await request(state.library, '/api/import', { url: bundle.url });
+  const result = await drain(state, viaUrl.data.id);
+  assert.equal(result.created, 1);
+  assert.equal(result.unchanged, bundle.count - 1);
+  const second = await request(state.library, '/api/import', { collectionId: 'fantasy' });
+  const duplicate = await drain(state, second.data.id);
+  assert.equal(duplicate.unchanged, duplicate.total);
+  assert.deepEqual(await state.storage.get('source:' + member.id), saved);
+  assert.equal((await state.storage.get('book:keep')).progress, 35);
+  const filtered = await request(state.library, '/api/sources?query=TiCkMaO');
+  assert.equal(filtered.data.sources.length, bundle.count);
+  assert.equal(filtered.data.stats.total, initial.stats.total);
+  assert.equal(filtered.data.stats.enabled, initial.stats.enabled - 1);
+  const byGenre = await request(state.library, '/api/sources?query=修仙');
+  assert.ok(byGenre.data.sources.some(s => s.id === member.id && s.collections.includes('玄幻修仙精选')));
+  assert.equal((await request(state.library, '/api/import', { collectionId: 'unknown' })).res.status, 400);
+  assert.equal((await request(state.library, '/api/import', { collectionId: 'normal' })).res.status, 422);
+});
+
+test('disabled verified readers remain verified but do not inflate the searchable verified count', async () => {
+  const state = create();
+  const id = await addSource(state);
+  const checked = await request(state.library, '/api/check', { sourceIds: [id] });
+  await drain(state, checked.data.id);
+  assert.equal((await state.library.sources()).stats.enabledVerified, 1);
+  await request(state.library, '/api/sources/' + id, { enabled: false });
+  const { stats } = await state.library.sources();
+  assert.equal(stats.enabledVerified, 0);
+  assert.equal(stats.verified, 1);
 });
 
 test('unsupported Legado scripts are imported with explicit compatibility failure', async () => {

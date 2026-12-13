@@ -4,13 +4,20 @@ export { MoyueLibrary };
 
 const SESSION_COOKIE = '__Host-moyue-session';
 const BODY_LIMIT = 650_000;
+const STYLE_NONCE_PLACEHOLDER = '__MOYUE_STYLE_NONCE__';
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'SAMEORIGIN',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
 };
+
+function contentSecurityPolicy(styleNonce) {
+  const stylePolicy = styleNonce
+    ? `style-src 'self' 'nonce-${styleNonce}'; style-src-attr 'none';`
+    : "style-src 'self';";
+  return `default-src 'self'; script-src 'self'; ${stylePolicy} img-src 'self' https: data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'`;
+}
 
 function json(value, status = 200, headers) {
   return new Response(JSON.stringify(value), {
@@ -31,9 +38,30 @@ function createSession() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), value => value.toString(16).padStart(2, '0')).join('');
 }
 
-function setSecurityHeaders(response, { api = false, session, head = false } = {}) {
+function createStyleNonce() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+}
+
+async function addStyleNonce(response, nonce) {
+  if (!response.ok || !/^text\/html\b/i.test(response.headers.get('Content-Type') || '')) return null;
+  const html = await response.clone().text();
+  if (!html.includes(STYLE_NONCE_PLACEHOLDER)) return null;
+  const headers = new Headers(response.headers);
+  headers.delete('Content-Length');
+  headers.delete('Content-Encoding');
+  headers.delete('ETag');
+  headers.set('Cache-Control', 'no-cache');
+  return new Response(html.replaceAll(STYLE_NONCE_PLACEHOLDER, nonce), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function setSecurityHeaders(response, { api = false, session, head = false, styleNonce } = {}) {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  headers.set('Content-Security-Policy', contentSecurityPolicy(styleNonce));
   if (api) headers.set('Cache-Control', 'no-store');
   if (session) headers.append('Set-Cookie', `${SESSION_COOKIE}=${session}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=31536000`);
   return new Response(head ? null : response.body, {
@@ -95,8 +123,22 @@ export default {
       if (!['GET', 'HEAD'].includes(request.method)) return finish(json({ error: '页面仅支持 GET 或 HEAD。' }, 405, { Allow: 'GET, HEAD' }));
       if (!env.ASSETS) return finish(json({ error: '静态资源尚未配置。' }, 503));
       const assetUrl = new URL(url);
-      if (['/', '/book', '/book/'].includes(url.pathname)) assetUrl.pathname = '/index.html';
-      return finish(await env.ASSETS.fetch(new Request(assetUrl, { method: request.method, headers: request.headers })));
+      const isDocument = ['/', '/book', '/book/'].includes(url.pathname);
+      if (isDocument) assetUrl.pathname = '/index.html';
+      const assetHeaders = new Headers(request.headers);
+      if (isDocument) {
+        // The document includes a per-response style nonce. Force a fresh asset
+        // body instead of reusing a conditional response with an older nonce.
+        assetHeaders.delete('If-None-Match');
+        assetHeaders.delete('If-Modified-Since');
+      }
+      const response = await env.ASSETS.fetch(new Request(assetUrl, { method: request.method, headers: assetHeaders }));
+      if (isDocument && request.method === 'GET') {
+        const nonce = createStyleNonce();
+        const document = await addStyleNonce(response, nonce);
+        if (document) return finish(document, { styleNonce: nonce });
+      }
+      return finish(response);
     }
     if (url.pathname === '/api/health') {
       if (request.method === 'POST') return finish(json({ error: '健康检查仅支持 GET 或 HEAD。' }, 405, { Allow: 'GET, HEAD' }));

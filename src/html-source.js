@@ -315,6 +315,9 @@ export async function getHtmlBook(raw, input, helpers, options = {}) {
 
 function pageIdentity(input) {
   const url = new URL(input);
+  // The extensionless /book-id/chapter-id-N form uses decimal IDs only.
+  const numbered = url.pathname.match(/^(\/\d+\/\d+)(?:-([1-9]\d*))?$/);
+  if (numbered) return { stem: numbered[1], extension: '', page: Number(numbered[2] || 1), search: url.search };
   const match = url.pathname.match(/^(.*?)(?:[-_]([1-9]\d*))?(\.[a-zA-Z0-9]{1,8})$/);
   return match ? { stem: match[1], extension: match[3], page: match[2] ? Number(match[2]) : 1, search: url.search } : null;
 }

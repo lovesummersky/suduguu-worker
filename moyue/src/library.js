@@ -1,8 +1,10 @@
 import {
-  getBuiltinSources, normalizeSource, importSources, discoverSource,
+  normalizeSource, importSources, discoverSource,
   searchBooks, getBook, getChapter, validateChapterContent,
 } from '../../src/sources.js';
+import { CATALOG, COLLECTIONS, catalogueLabels, collectionEntries } from './collections.js';
 
+export const SCHEMA_VERSION = 2;
 export const VALIDATION_POLICY = 'positions-1-100-200-v1';
 export const LIMITS = Object.freeze({
   sources: 60, books: 100, jobs: 40, activeJobs: 3, sourceBytes: 65_536,
@@ -18,9 +20,8 @@ const stamp = () => new Date().toISOString();
 const bytes = value => ENCODER.encode(typeof value === 'string' ? value : JSON.stringify(value)).byteLength;
 const message = error => String(error?.message || error || '操作失败，请重试').slice(0, 1000);
 const safeName = value => String(value || '小说').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80);
-const publicSource = source => { const { raw, ...view } = source; return view; };
+const publicSource = source => { const { raw, ...view } = source; return { ...view, ...catalogueLabels(source) }; };
 const publicJob = job => { const { input, sourceIds, ...view } = job; return view; };
-const COLLECTIONS = [{ id: 'builtin', name: '已适配的公开书源', url: '', description: '恢复内置公开书源与兼容性说明。只有实际检测通过才标记已验证；不执行外部 JavaScript。' }];
 
 class HttpError extends Error {
   constructor(status, text) { super(text); this.status = status; }
@@ -68,10 +69,21 @@ export class MoyueLibrary {
   }
 
   async initialize() {
-    if (await this.storage.get('schema') !== 1) {
-      for (const raw of getBuiltinSources()) await this.saveSource(raw, '内置书源');
-      await this.storage.put('schema', 1);
-    }
+    if ((await this.storage.get('schema') ?? 0) >= SCHEMA_VERSION) return;
+    // Existing libraries may already have their own rules for the same site.
+    // Never replace a rule, re-enable a source, or evict data to make room.
+    await this.storage.transaction(async txn => {
+      const existing = await txn.list({ prefix: 'source:' });
+      for (const source of CATALOG) {
+        if (existing.size >= LIMITS.sources) break;
+        const key = 'source:' + source.id;
+        if (existing.has(key)) continue;
+        const record = this.sourceRecord(source, '内置书源');
+        await txn.put(key, record);
+        existing.set(key, record);
+      }
+      await txn.put('schema', SCHEMA_VERSION);
+    });
   }
 
   async engine(action, payload) {
@@ -88,16 +100,11 @@ export class MoyueLibrary {
 
   async records(prefix) { return [...(await this.storage.list({ prefix })).values()]; }
 
-  async saveSource(raw, collection = '自定义导入') {
-    const normalized = normalizeSource(raw);
-    if (bytes(normalized) > LIMITS.sourceBytes) fail(413, '单条书源超过 64 KiB 上限');
-    const old = await this.storage.get('source:' + normalized.id);
-    if (!old && (await this.records('source:')).length >= LIMITS.sources) fail(409, '每个书房最多保存 60 个书源');
-    const changed = !old || JSON.stringify(old.raw) !== JSON.stringify(normalized);
+  sourceRecord(normalized, collection, old, changed = true) {
     const supported = normalized.compatibility?.supported === true && normalized.transport !== 'browser';
-    const result = {
+    return {
       id: normalized.id, name: normalized.name, url: normalized.baseUrl,
-      groups: normalized.id === 'jiuxiao-public' ? ['玄幻', '修仙'] : [], collection,
+      groups: [], collection,
       enabled: supported && (old ? old.enabled : normalized.enabled !== false),
       status: changed ? supported ? 'unchecked' : 'unsupported' : old.status,
       statusDetail: changed ? supported ? '尚未按目录第 1、100、200 项及超过 1000 有效字符检测'
@@ -106,6 +113,16 @@ export class MoyueLibrary {
       checkedAt: changed ? null : old.checkedAt, evidence: changed ? {} : old.evidence,
       compatibility: normalized.compatibility, updatedAt: stamp(), raw: normalized,
     };
+  }
+
+  async saveSource(raw, collection = '自定义导入', preserve = false) {
+    const normalized = normalizeSource(raw);
+    if (bytes(normalized) > LIMITS.sourceBytes) fail(413, '单条书源超过 64 KiB 上限');
+    const old = await this.storage.get('source:' + normalized.id);
+    if (old && preserve) return { source: publicSource(old), created: false, changed: false };
+    if (!old && (await this.records('source:')).length >= LIMITS.sources) fail(409, '每个书房最多保存 60 个书源');
+    const changed = !old || JSON.stringify(old.raw) !== JSON.stringify(normalized);
+    const result = this.sourceRecord(normalized, collection, old, changed);
     await this.storage.put('source:' + result.id, result);
     if (changed && old) {
       const books = (await this.records('book:')).filter(book => book.sourceId === old.id);
@@ -115,13 +132,14 @@ export class MoyueLibrary {
   }
 
   async sources(params = new URLSearchParams()) {
-    let all = await this.records('source:');
-    const stats = { total: all.length, enabled: all.filter(s => s.enabled).length };
+    let all = (await this.records('source:')).map(publicSource);
+    const stats = { total: all.length, enabled: all.filter(s => s.enabled).length,
+      enabledVerified: all.filter(s => s.enabled && s.status === 'verified').length };
     for (const status of STATUSES) stats[status] = all.filter(s => s.status === status).length;
-    const q = (params.get('query') || '').toLowerCase();
-    if (q) all = all.filter(s => (s.name + ' ' + s.url + ' ' + s.groups.join(' ')).toLowerCase().includes(q));
+    const q = (params.get('query') || '').trim().toLowerCase();
+    if (q) all = all.filter(s => [s.name, s.url, s.collection, ...s.collections, ...s.groups].join(' ').toLowerCase().includes(q));
     if (STATUSES.includes(params.get('status'))) all = all.filter(s => s.status === params.get('status'));
-    return { sources: all.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')).map(publicSource), stats, collections: COLLECTIONS };
+    return { sources: all.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')), stats, collections: COLLECTIONS };
   }
 
   async selected(body, search = false) {
@@ -165,12 +183,17 @@ export class MoyueLibrary {
   }
 
   async startImport(body) {
-    if (body.collectionId) {
-      if (body.collectionId !== 'builtin') fail(400, '合集不存在；此版本仅内置已适配书源合集');
-      return this.newJob('import', { collection: COLLECTIONS[0].name }, { stage: 'entries', entries: getBuiltinSources(), cursor: 0 });
+    if (body.collectionId !== undefined && (body.url !== undefined || body.json !== undefined)) fail(400, '请选择一种书源导入方式');
+    if (body.url && body.json !== undefined) fail(400, '网址与 JSON 只能提供一项');
+    const collection = COLLECTIONS.find(c => body.collectionId !== undefined ? c.id === body.collectionId : c.url && c.url === body.url);
+    if (body.collectionId !== undefined && !collection) fail(400, '书源合集不存在');
+    if (collection) {
+      const entries = collectionEntries(collection.id);
+      if (!entries.length) fail(422, '该合集目前仅提供发布页链接，还没有适配的书源');
+      return this.newJob('import', { collection: collection.name, total: entries.length, created: 0, updated: 0, unchanged: 0 },
+        { stage: 'entries', entries, cursor: 0 });
     }
     if (!body.url && body.json === undefined) fail(400, '请提供书源网址或 JSON');
-    if (body.url && body.json !== undefined) fail(400, '网址与 JSON 只能提供一项');
     if (body.url && (typeof body.url !== 'string' || body.url.length > 2000)) fail(400, '书源网址格式无效');
     if (body.json !== undefined) {
       let raw = body.json;
@@ -543,7 +566,7 @@ export class MoyueLibrary {
     const raw = work.stage === 'entries' ? work.entries[work.cursor] : await this.storage.get('import:' + job.id + ':' + work.cursor);
     if (work.stage === 'entries') job.total = work.entries.length;
     try {
-      const result = await this.saveSource(raw, job.collection);
+      const result = await this.saveSource(raw, job.collection, work.stage === 'entries');
       if (result.created) job.created = (job.created || 0) + 1;
       else if (result.changed) job.updated = (job.updated || 0) + 1;
       else job.unchanged = (job.unchanged || 0) + 1;

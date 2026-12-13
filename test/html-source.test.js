@@ -244,6 +244,19 @@ test('same chapter pagination is merged before the strict 1000-character check',
   assert.equal(result.chapter.content, first + '\n\n' + second);
 });
 
+test('numeric extensionless chapter URLs only merge consecutive pages of the same book and chapter', async () => {
+  const start = ORIGIN + '/121/113983';
+  const first = href => chapterHtml('春'.repeat(600), `<div class="prenext"><a href="${href}">下一页</a></div>`);
+  const result = await getHtmlChapter(source(), start, helpersFor({
+    [start]: first('/121/113983-2'), [start + '-2']: chapterHtml('秋'.repeat(650), '', title + '(2)'),
+  }));
+  assert.equal(result.chapter.wordCount, 1250);
+  assert.equal(result.chapter.pageCount, 2);
+  for (const href of ['/121/113983-3', '/122/113983-2', '/121/113984-2', '/121/113983-2.html', '/121/113983-2?x=1']) {
+    await assert.rejects(() => getHtmlChapter(source(), start, helpersFor({ [start]: first(href) })), { code: 'UNVERIFIED_CHAPTER_PAGINATION' });
+  }
+});
+
 test('chapter pagination rejects cross-origin targets, different chapter identity, duplicate body and unconfirmed filename', async () => {
   const cases = [
     { href: 'https://evil.readers.org/1-2.html', code: 'UNSAFE_URL' },
